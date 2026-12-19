@@ -22,16 +22,38 @@ jobs:
           distribution: 'temurin'
           java-version: '21'
 
-      - name: Set up Android SDK
-        uses: android-actions/setup-android@v3
-
-      - name: Accept Android SDK licenses and ensure platform 37
+      - name: Configure pre-installed Android SDK
+        shell: bash
         run: |
-          yes | sdkmanager --licenses || true
-          sdkmanager "platform-tools" "build-tools;36.0.0" || true
-          sdkmanager "platforms;android-37" || sdkmanager "platforms;android-37.0" || true
+          SDK_ROOT="${ANDROID_HOME:-${ANDROID_SDK_ROOT:-/usr/local/lib/android/sdk}}"
+          echo "ANDROID_HOME=$SDK_ROOT" >> "$GITHUB_ENV"
+          echo "ANDROID_SDK_ROOT=$SDK_ROOT" >> "$GITHUB_ENV"
+          SDKMANAGER="$(ls -d "$SDK_ROOT"/cmdline-tools/*/bin/sdkmanager 2>/dev/null | sort -V | tail -n 1)"
+          if [ -z "$SDKMANAGER" ]; then
+            echo "sdkmanager not found under $SDK_ROOT"
+            exit 1
+          fi
+          echo "Using sdkmanager: $SDKMANAGER"
+          echo "$(dirname "$SDKMANAGER")" >> "$GITHUB_PATH"
+          echo "$SDK_ROOT/platform-tools" >> "$GITHUB_PATH"
+
+          yes | "$SDKMANAGER" --licenses >/dev/null 2>&1 || true
+          "$SDKMANAGER" "platform-tools" || true
+
+          PLAT="$("$SDKMANAGER" --list 2>/dev/null | grep -oE 'platforms;android-37(\.[0-9]+)?' | sort -V | tail -n 1 || true)"
+          if [ -n "$PLAT" ]; then
+            echo "Installing $PLAT"
+            "$SDKMANAGER" "$PLAT" || true
+          fi
+
+          BT="$("$SDKMANAGER" --list 2>/dev/null | grep -oE 'build-tools;3[567]\.[0-9]+\.[0-9]+' | sort -V | tail -n 1 || true)"
+          if [ -n "$BT" ]; then
+            echo "Installing $BT"
+            "$SDKMANAGER" "$BT" || true
+          fi
 
       - name: Setup debug keystore for signing
+        shell: bash
         run: |
           if [ -f debug.keystore.base64 ]; then
             base64 --decode debug.keystore.base64 > debug.keystore
@@ -56,7 +78,7 @@ jobs:
       - name: Build Debug APK
         run: ./gradlew :app:assembleDebug --stacktrace
 
-      - name: Rename APK
+      - name: Prepare APK
         run: |
           mkdir -p dist
           cp app/build/outputs/apk/debug/app-debug.apk dist/VeloLink-debug.apk

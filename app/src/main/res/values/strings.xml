@@ -1,0 +1,8 @@
+<resources>
+    <string name="app_name">Velo Link</string>
+    <string name="tab_connection">Conexión y permisos</string>
+    <string name="tab_settings">Ajustes del estéreo</string>
+    <string name="notification_channel_name">Servicio Velo Link</string>
+    <string name="notification_channel_desc">Mantiene el enlace activo con el estéreo VeloAuto</string>
+    <string name="notification_title">Velo Link activo</string>
+</resources>

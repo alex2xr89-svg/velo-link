@@ -1,0 +1,6 @@
+{
+  "name": "Velo Link",
+  "description": "App compañera para enlazar el teléfono con el estéreo VeloAuto por Wi-Fi NSD/TCP o Bluetooth RFCOMM y sincronizar ajustes en tiempo real.",
+  "requestFramePermissions": [],
+  "majorCapabilities": ["MAJOR_CAPABILITY_SERVER_SIDE_GEMINI_API"]
+}

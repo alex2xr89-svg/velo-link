@@ -1,7 +1,16 @@
 package com.example.ui
 
+import android.graphics.Bitmap
+import android.graphics.BitmapFactory
+import androidx.activity.compose.rememberLauncherForActivityResult
+import androidx.activity.result.PickVisualMediaRequest
+import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.foundation.BorderStroke
+import androidx.compose.foundation.Image
+import androidx.compose.foundation.background
+import androidx.compose.foundation.border
 import androidx.compose.foundation.layout.Arrangement
+import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
@@ -13,18 +22,29 @@ import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.lazy.LazyColumn
+import androidx.compose.foundation.lazy.LazyRow
+import androidx.compose.foundation.lazy.items
+import androidx.compose.foundation.shape.CircleShape
+import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.rounded.AddPhotoAlternate
+import androidx.compose.material.icons.rounded.Close
 import androidx.compose.material.icons.rounded.DashboardCustomize
+import androidx.compose.material.icons.rounded.DeleteOutline
 import androidx.compose.material.icons.rounded.Download
 import androidx.compose.material.icons.rounded.GraphicEq
+import androidx.compose.material.icons.rounded.Image
 import androidx.compose.material.icons.rounded.Palette
 import androidx.compose.material.icons.rounded.RestartAlt
+import androidx.compose.material.icons.rounded.Send
 import androidx.compose.material.icons.rounded.Speed
 import androidx.compose.material.icons.rounded.Tune
 import androidx.compose.material.icons.rounded.Upload
 import androidx.compose.material3.Button
 import androidx.compose.material3.ButtonDefaults
+import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.Icon
+import androidx.compose.material3.IconButton
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.OutlinedTextField
@@ -36,13 +56,21 @@ import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableFloatStateOf
 import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.produceState
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.clip
+import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.asImageBitmap
+import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.unit.dp
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
+import com.example.data.StereoPhotoRepository
+import com.example.data.StoredStereoPhoto
+import com.example.model.ConnectionStatus
 import com.example.model.StereoOptions
 import com.example.ui.components.VeloChipSelectorRow
 import com.example.ui.components.VeloDivider
@@ -52,10 +80,13 @@ import com.example.ui.components.VeloSwitchRow
 import com.example.ui.theme.BorderSubtle
 import com.example.ui.theme.NeonGreen
 import com.example.ui.theme.OnNeonGreen
+import com.example.ui.theme.StatusError
 import com.example.ui.theme.SurfaceHigh
 import com.example.ui.theme.TextSecondary
 import com.example.ui.theme.TextTertiary
 import com.example.ui.theme.VeloMonoStyle
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.withContext
 import java.util.Locale
 import kotlin.math.roundToInt
 
@@ -65,6 +96,28 @@ fun StereoSettingsTab(
     contentPadding: PaddingValues = PaddingValues(16.dp)
 ) {
     val settings by viewModel.stereoSettings.collectAsStateWithLifecycle()
+    val stereoPhotos by viewModel.stereoPhotos.collectAsStateWithLifecycle()
+    val photosBusy by viewModel.photosBusy.collectAsStateWithLifecycle()
+    val routeState by viewModel.routeState.collectAsStateWithLifecycle()
+    val activeStereoRoute by viewModel.activeStereoRoute.collectAsStateWithLifecycle()
+    val telemetry by viewModel.telemetry.collectAsStateWithLifecycle()
+    val connectionStatus by viewModel.connectionStatus.collectAsStateWithLifecycle()
+    val isConnected = connectionStatus is ConnectionStatus.Connected
+    val phoneGps = remember(telemetry.lastLat, telemetry.lastLon) {
+        if (telemetry.lastLat != null && telemetry.lastLon != null) {
+            com.example.routing.LatLon(telemetry.lastLat!!, telemetry.lastLon!!)
+        } else {
+            viewModel.currentPhoneGps()
+        }
+    }
+
+    val multiPhotoPicker = rememberLauncherForActivityResult(
+        contract = ActivityResultContracts.PickMultipleVisualMedia(StereoPhotoRepository.MAX_PHOTOS)
+    ) { uris ->
+        if (uris.isNotEmpty()) {
+            viewModel.addStereoPhotos(uris)
+        }
+    }
 
     // Local slider buffers for smooth dragging, committing to DataStore + TCP/RFCOMM on release
     var opacityDraft by remember { mutableFloatStateOf(settings.cardOpacity) }
@@ -136,6 +189,27 @@ fun StereoSettingsTab(
                     Text("Leer estéreo", color = NeonGreen)
                 }
             }
+        }
+
+        // Ruta al estéreo (Nominatim + OSRM multi-route + OpenStreetMap comparison)
+        item {
+            RoutePlannerSection(
+                state = routeState,
+                activeStereoRoute = activeStereoRoute,
+                phoneGps = phoneGps,
+                isConnected = isConnected,
+                onOriginQueryChange = viewModel::onRouteOriginQueryChange,
+                onToggleEditOrigin = viewModel::setEditingRouteOrigin,
+                onSearchOrigin = viewModel::searchRouteOriginNow,
+                onSelectOrigin = viewModel::selectRouteOrigin,
+                onResetOriginToGps = viewModel::resetRouteOriginToGps,
+                onDestinationQueryChange = viewModel::onRouteDestinationQueryChange,
+                onSearchDestination = viewModel::searchRouteDestinationNow,
+                onSelectDestination = viewModel::selectRouteDestination,
+                onSelectRouteIndex = viewModel::selectRouteOption,
+                onSendRoute = viewModel::sendSelectedRouteToStereo,
+                onClearRoute = viewModel::clearRoute
+            )
         }
 
         // Theme, Accent, Background, Opacity & Scale
@@ -210,6 +284,145 @@ fun StereoSettingsTab(
                     },
                     testTag = "ui_scale_slider"
                 )
+            }
+        }
+
+        // Fotos para el estéreo (max 15, PickMultipleVisualMedia, 640px JPEG RGB_565 q72)
+        item {
+            VeloSection(
+                title = "Fotos para el estéreo",
+                icon = Icons.Rounded.Image,
+                tag = "${stereoPhotos.size}/${StereoPhotoRepository.MAX_PHOTOS}"
+            ) {
+                Column(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .padding(horizontal = 16.dp, vertical = 14.dp),
+                    verticalArrangement = Arrangement.spacedBy(12.dp)
+                ) {
+                    if (stereoPhotos.isEmpty()) {
+                        Row(
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .clip(RoundedCornerShape(12.dp))
+                                .background(SurfaceHigh)
+                                .border(1.dp, BorderSubtle, RoundedCornerShape(12.dp))
+                                .padding(horizontal = 14.dp, vertical = 18.dp),
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.spacedBy(12.dp)
+                        ) {
+                            Icon(
+                                imageVector = Icons.Rounded.AddPhotoAlternate,
+                                contentDescription = null,
+                                tint = TextTertiary,
+                                modifier = Modifier.size(22.dp)
+                            )
+                            Text(
+                                text = "Sin fotos guardadas. Elige hasta 15 imágenes (640 px JPEG).",
+                                style = MaterialTheme.typography.bodySmall,
+                                color = TextSecondary
+                            )
+                        }
+                    } else {
+                        LazyRow(
+                            modifier = Modifier.fillMaxWidth(),
+                            horizontalArrangement = Arrangement.spacedBy(10.dp)
+                        ) {
+                            items(stereoPhotos, key = { it.id }) { photo ->
+                                StereoPhotoThumbnail(
+                                    photo = photo,
+                                    onRemove = { viewModel.removeStereoPhoto(photo.id) }
+                                )
+                            }
+                        }
+                    }
+
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        horizontalArrangement = Arrangement.spacedBy(8.dp)
+                    ) {
+                        OutlinedButton(
+                            onClick = {
+                                multiPhotoPicker.launch(
+                                    PickVisualMediaRequest(ActivityResultContracts.PickVisualMedia.ImageOnly)
+                                )
+                            },
+                            enabled = !photosBusy && stereoPhotos.size < StereoPhotoRepository.MAX_PHOTOS,
+                            border = BorderStroke(1.dp, BorderSubtle),
+                            contentPadding = PaddingValues(horizontal = 12.dp, vertical = 12.dp),
+                            modifier = Modifier
+                                .weight(1f)
+                                .testTag("pick_photos_button")
+                        ) {
+                            if (photosBusy) {
+                                CircularProgressIndicator(
+                                    strokeWidth = 2.dp,
+                                    color = NeonGreen,
+                                    modifier = Modifier.size(16.dp)
+                                )
+                            } else {
+                                Icon(
+                                    imageVector = Icons.Rounded.AddPhotoAlternate,
+                                    contentDescription = null,
+                                    tint = NeonGreen,
+                                    modifier = Modifier.size(18.dp)
+                                )
+                            }
+                            Spacer(modifier = Modifier.width(6.dp))
+                            Text("Elegir fotos", color = NeonGreen, maxLines = 1)
+                        }
+
+                        OutlinedButton(
+                            onClick = { viewModel.clearAllPhotos() },
+                            enabled = !photosBusy,
+                            border = BorderStroke(1.dp, StatusError.copy(alpha = 0.55f)),
+                            contentPadding = PaddingValues(horizontal = 12.dp, vertical = 12.dp),
+                            modifier = Modifier.testTag("clear_photos_button")
+                        ) {
+                            Icon(
+                                imageVector = Icons.Rounded.DeleteOutline,
+                                contentDescription = "Limpiar fotos",
+                                tint = StatusError,
+                                modifier = Modifier.size(18.dp)
+                            )
+                            Spacer(modifier = Modifier.width(6.dp))
+                            Text("Limpiar", color = StatusError, maxLines = 1)
+                        }
+                    }
+
+                    if (stereoPhotos.isNotEmpty() && isConnected) {
+                        Button(
+                            onClick = { viewModel.sendAllPhotosToStereo() },
+                            enabled = !photosBusy,
+                            colors = ButtonDefaults.buttonColors(
+                                containerColor = NeonGreen,
+                                contentColor = OnNeonGreen
+                            ),
+                            contentPadding = PaddingValues(horizontal = 14.dp, vertical = 14.dp),
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .testTag("send_photos_button")
+                        ) {
+                            Icon(
+                                imageVector = Icons.Rounded.Send,
+                                contentDescription = null,
+                                modifier = Modifier.size(18.dp)
+                            )
+                            Spacer(modifier = Modifier.width(8.dp))
+                            Text("Enviar al estéreo (${stereoPhotos.size})")
+                        }
+                    }
+
+                    Text(
+                        text = if (isConnected) {
+                            "Al agregar fotos nuevas se envían automáticamente (clr: false). 'Enviar al estéreo' reemplaza toda la galería (clr: true)."
+                        } else {
+                            "Se guardan localmente en el teléfono. Conecta el estéreo para mostrar el botón de envío."
+                        },
+                        style = MaterialTheme.typography.bodySmall,
+                        color = TextTertiary
+                    )
+                }
             }
         }
 
@@ -449,6 +662,63 @@ fun StereoSettingsTab(
                     style = MaterialTheme.typography.bodySmall,
                     color = TextSecondary,
                     modifier = Modifier.padding(horizontal = 16.dp, vertical = 10.dp)
+                )
+            }
+        }
+    }
+}
+
+@Composable
+private fun StereoPhotoThumbnail(
+    photo: StoredStereoPhoto,
+    onRemove: () -> Unit
+) {
+    val bitmap by produceState<Bitmap?>(initialValue = null, key1 = photo.filePath) {
+        value = withContext(Dispatchers.IO) {
+            try {
+                BitmapFactory.decodeFile(
+                    photo.filePath,
+                    BitmapFactory.Options().apply { inSampleSize = 2 }
+                )
+            } catch (_: Exception) {
+                null
+            }
+        }
+    }
+
+    Box(
+        modifier = Modifier
+            .size(84.dp)
+            .clip(RoundedCornerShape(12.dp))
+            .background(SurfaceHigh)
+            .border(1.dp, BorderSubtle, RoundedCornerShape(12.dp))
+    ) {
+        bitmap?.let { bmp ->
+            Image(
+                bitmap = bmp.asImageBitmap(),
+                contentDescription = "Foto guardada para el estéreo",
+                contentScale = ContentScale.Crop,
+                modifier = Modifier.fillMaxSize()
+            )
+        }
+        IconButton(
+            onClick = onRemove,
+            modifier = Modifier
+                .align(Alignment.TopEnd)
+                .testTag("remove_photo_${photo.id}")
+        ) {
+            Box(
+                modifier = Modifier
+                    .size(24.dp)
+                    .clip(CircleShape)
+                    .background(Color.Black.copy(alpha = 0.7f)),
+                contentAlignment = Alignment.Center
+            ) {
+                Icon(
+                    imageVector = Icons.Rounded.Close,
+                    contentDescription = "Eliminar foto",
+                    tint = Color.White,
+                    modifier = Modifier.size(14.dp)
                 )
             }
         }

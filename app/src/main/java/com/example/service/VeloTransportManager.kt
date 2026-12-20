@@ -38,18 +38,30 @@ class VeloTransportManager(
 
     private var discoveryListener: NsdManager.DiscoveryListener? = null
     private var tcpSocket: Socket? = null
+    private var tcpWriter: BufferedWriter? = null
+    private var tcpReaderJob: Job? = null
     private var btSocket: BluetoothSocket? = null
-    private var activeWriter: BufferedWriter? = null
-    private var readerJob: Job? = null
+    private var btWriter: BufferedWriter? = null
+    private var btReaderJob: Job? = null
     private val writeLock = Any()
 
     @Volatile
     private var isResolvingNsd = false
 
+    @Volatile
+    private var intentionalClose = false
+
+    val isTcpConnected: Boolean
+        get() = tcpWriter != null && tcpSocket?.isConnected == true && tcpSocket?.isClosed == false
+
+    val isBtConnected: Boolean
+        get() = btWriter != null && btSocket?.isConnected == true
+
     val isConnected: Boolean
-        get() = activeWriter != null &&
-            ((tcpSocket?.isConnected == true && tcpSocket?.isClosed == false) ||
-                (btSocket?.isConnected == true))
+        get() = isTcpConnected || isBtConnected
+
+    val isDiscoveringNsd: Boolean
+        get() = discoveryListener != null
 
     fun startNsdDiscovery(onStereoFound: (DiscoveredStereo) -> Unit) {
         stopNsdDiscovery()
@@ -63,6 +75,9 @@ class VeloTransportManager(
         val listener = object : NsdManager.DiscoveryListener {
             override fun onStartDiscoveryFailed(serviceType: String?, errorCode: Int) {
                 discoveryListener = null
+                if (!isConnected) {
+                    VeloLinkHub.setConnectionStatus(ConnectionStatus.Disconnected)
+                }
             }
 
             override fun onStopDiscoveryFailed(serviceType: String?, errorCode: Int) {
@@ -96,6 +111,9 @@ class VeloTransportManager(
             )
         } catch (_: Exception) {
             discoveryListener = null
+            if (!isConnected) {
+                VeloLinkHub.setConnectionStatus(ConnectionStatus.Disconnected)
+            }
         }
     }
 
@@ -132,6 +150,7 @@ class VeloTransportManager(
     fun stopNsdDiscovery() {
         val listener = discoveryListener ?: return
         discoveryListener = null
+        isResolvingNsd = false
         try {
             nsdManager?.stopServiceDiscovery(listener)
         } catch (_: Exception) {
@@ -141,7 +160,8 @@ class VeloTransportManager(
     suspend fun connectTcp(host: String, port: Int = VeloConstants.TCP_PORT): Boolean {
         val cleanHost = host.trim()
         if (cleanHost.isEmpty()) return false
-        closeActiveSocket()
+        closeTcpSocket(intentional = true)
+        intentionalClose = false
         VeloLinkHub.setConnectionStatus(ConnectionStatus.Connecting("$cleanHost:$port", TransportType.TCP))
         return withContext(Dispatchers.IO) {
             try {
@@ -150,18 +170,21 @@ class VeloTransportManager(
                 socket.connect(InetSocketAddress(cleanHost, port), 4500)
                 val writer = BufferedWriter(OutputStreamWriter(socket.getOutputStream(), Charsets.UTF_8))
                 val reader = BufferedReader(InputStreamReader(socket.getInputStream(), Charsets.UTF_8))
-                tcpSocket = socket
                 synchronized(writeLock) {
-                    activeWriter = writer
+                    tcpSocket = socket
+                    tcpWriter = writer
                 }
+                stopNsdDiscovery()
                 val target = "$cleanHost:$port"
                 VeloLinkHub.setConnectionStatus(ConnectionStatus.Connected(target, TransportType.TCP))
                 onConnected(TransportType.TCP, target)
-                startReaderLoop(reader, target)
+                startTcpReaderLoop(reader, target)
                 true
             } catch (e: Exception) {
-                closeActiveSocket()
-                onDisconnected(e.localizedMessage ?: "No se pudo conectar por Wi-Fi TCP")
+                closeTcpSocket(intentional = true)
+                if (!isBtConnected) {
+                    onDisconnected(e.localizedMessage ?: "No se pudo conectar por Wi-Fi TCP")
+                }
                 false
             }
         }
@@ -170,9 +193,12 @@ class VeloTransportManager(
     @SuppressLint("MissingPermission")
     suspend fun connectRfcomm(address: String, displayName: String): Boolean {
         if (address.isBlank()) return false
-        closeActiveSocket()
+        closeBtSocket(intentional = true)
+        intentionalClose = false
         val label = displayName.ifBlank { address }
-        VeloLinkHub.setConnectionStatus(ConnectionStatus.Connecting(label, TransportType.RFCOMM))
+        if (!isTcpConnected) {
+            VeloLinkHub.setConnectionStatus(ConnectionStatus.Connecting(label, TransportType.RFCOMM))
+        }
         return withContext(Dispatchers.IO) {
             try {
                 val manager = context.getSystemService(Context.BLUETOOTH_SERVICE) as? BluetoothManager
@@ -188,52 +214,93 @@ class VeloTransportManager(
                 socket.connect()
                 val writer = BufferedWriter(OutputStreamWriter(socket.outputStream, Charsets.UTF_8))
                 val reader = BufferedReader(InputStreamReader(socket.inputStream, Charsets.UTF_8))
-                btSocket = socket
                 synchronized(writeLock) {
-                    activeWriter = writer
+                    btSocket = socket
+                    btWriter = writer
                 }
-                VeloLinkHub.setConnectionStatus(ConnectionStatus.Connected(label, TransportType.RFCOMM))
+                stopNsdDiscovery()
+                if (!isTcpConnected) {
+                    VeloLinkHub.setConnectionStatus(ConnectionStatus.Connected(label, TransportType.RFCOMM))
+                }
                 onConnected(TransportType.RFCOMM, label)
-                startReaderLoop(reader, label)
+                startBtReaderLoop(reader, label)
                 true
             } catch (e: SecurityException) {
-                closeActiveSocket()
-                onDisconnected("Permiso de Bluetooth cercano requerido")
+                closeBtSocket(intentional = true)
+                if (!isTcpConnected) {
+                    onDisconnected("Permiso de Bluetooth cercano requerido")
+                }
                 false
             } catch (e: Exception) {
-                closeActiveSocket()
-                onDisconnected(e.localizedMessage ?: "No se pudo conectar por Bluetooth RFCOMM")
+                closeBtSocket(intentional = true)
+                if (!isTcpConnected) {
+                    onDisconnected(e.localizedMessage ?: "No se pudo conectar por Bluetooth RFCOMM")
+                }
                 false
             }
         }
     }
 
-    private fun startReaderLoop(reader: BufferedReader, target: String) {
-        readerJob?.cancel()
-        readerJob = scope.launch(Dispatchers.IO) {
+    private fun startTcpReaderLoop(reader: BufferedReader, target: String) {
+        tcpReaderJob?.cancel()
+        tcpReaderJob = scope.launch(Dispatchers.IO) {
+            var unexpectedClose = false
             try {
                 while (isActive) {
                     val line = reader.readLine() ?: break
-                    if (line.isNotBlank()) {
-                        onLineReceived(line)
-                    }
+                    if (line.isNotBlank()) onLineReceived(line)
                 }
+                unexpectedClose = !intentionalClose
             } catch (_: Exception) {
+                unexpectedClose = !intentionalClose
             } finally {
-                closeActiveSocket()
-                onDisconnected("Enlace cerrado con $target")
+                val wasIntentional = intentionalClose
+                closeTcpSocket(intentional = false)
+                if (!wasIntentional && unexpectedClose && !isBtConnected) {
+                    onDisconnected("Desconectado de $target")
+                }
             }
         }
     }
 
+    private fun startBtReaderLoop(reader: BufferedReader, target: String) {
+        btReaderJob?.cancel()
+        btReaderJob = scope.launch(Dispatchers.IO) {
+            var unexpectedClose = false
+            try {
+                while (isActive) {
+                    val line = reader.readLine() ?: break
+                    if (line.isNotBlank()) onLineReceived(line)
+                }
+                unexpectedClose = !intentionalClose
+            } catch (_: Exception) {
+                unexpectedClose = !intentionalClose
+            } finally {
+                val wasIntentional = intentionalClose
+                closeBtSocket(intentional = false)
+                if (!wasIntentional && unexpectedClose && !isTcpConnected) {
+                    onDisconnected("Desconectado de $target")
+                }
+            }
+        }
+    }
+
+    /**
+     * Prefers Wi-Fi TCP writer when connected; falls back to Bluetooth RFCOMM writer.
+     */
     suspend fun sendLine(line: String): Boolean {
         val normalized = if (line.endsWith("\n")) line else "$line\n"
         return withContext(Dispatchers.IO) {
             synchronized(writeLock) {
-                val writer = activeWriter ?: return@withContext false
+                val preferredWriter = when {
+                    isTcpConnected -> tcpWriter
+                    isBtConnected -> btWriter
+                    else -> null
+                } ?: return@withContext false
+
                 try {
-                    writer.write(normalized)
-                    writer.flush()
+                    preferredWriter.write(normalized)
+                    preferredWriter.flush()
                     VeloLinkHub.updateTelemetry {
                         it.copy(
                             packetsSent = it.packetsSent + 1,
@@ -242,36 +309,62 @@ class VeloTransportManager(
                     }
                     true
                 } catch (_: Exception) {
-                    false
+                    // Fallback to Bluetooth writer if Wi-Fi TCP write fails mid-flight
+                    if (preferredWriter === tcpWriter && isBtConnected) {
+                        val fallback = btWriter ?: return@withContext false
+                        try {
+                            fallback.write(normalized)
+                            fallback.flush()
+                            VeloLinkHub.updateTelemetry {
+                                it.copy(
+                                    packetsSent = it.packetsSent + 1,
+                                    lastSyncTimeMs = System.currentTimeMillis()
+                                )
+                            }
+                            true
+                        } catch (_: Exception) {
+                            false
+                        }
+                    } else {
+                        false
+                    }
                 }
             }
         }
     }
 
-    fun closeActiveSocket() {
-        readerJob?.cancel()
-        readerJob = null
+    private fun closeTcpSocket(intentional: Boolean) {
+        if (intentional) intentionalClose = true
+        tcpReaderJob?.cancel()
+        tcpReaderJob = null
         synchronized(writeLock) {
-            try {
-                activeWriter?.close()
-            } catch (_: Exception) {
-            }
-            activeWriter = null
+            try { tcpWriter?.close() } catch (_: Exception) {}
+            tcpWriter = null
+            try { tcpSocket?.close() } catch (_: Exception) {}
+            tcpSocket = null
         }
-        try {
-            tcpSocket?.close()
-        } catch (_: Exception) {
+    }
+
+    private fun closeBtSocket(intentional: Boolean) {
+        if (intentional) intentionalClose = true
+        btReaderJob?.cancel()
+        btReaderJob = null
+        synchronized(writeLock) {
+            try { btWriter?.close() } catch (_: Exception) {}
+            btWriter = null
+            try { btSocket?.close() } catch (_: Exception) {}
+            btSocket = null
         }
-        tcpSocket = null
-        try {
-            btSocket?.close()
-        } catch (_: Exception) {
-        }
-        btSocket = null
+    }
+
+    fun closeActiveSocket(intentional: Boolean = true) {
+        intentionalClose = intentional
+        closeTcpSocket(intentional)
+        closeBtSocket(intentional)
     }
 
     fun release() {
         stopNsdDiscovery()
-        closeActiveSocket()
+        closeActiveSocket(intentional = true)
     }
 }

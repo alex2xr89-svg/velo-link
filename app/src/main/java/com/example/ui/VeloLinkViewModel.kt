@@ -6,11 +6,15 @@ import android.app.Application
 import android.bluetooth.BluetoothManager
 import android.content.Context
 import android.content.pm.PackageManager
+import android.location.LocationManager
+import android.net.Uri
 import android.os.Build
 import android.os.PowerManager
 import androidx.core.content.ContextCompat
 import androidx.lifecycle.AndroidViewModel
 import androidx.lifecycle.viewModelScope
+import com.example.data.StereoPhotoRepository
+import com.example.data.StoredStereoPhoto
 import com.example.data.VeloPreferencesRepository
 import com.example.model.ConnectionStatus
 import com.example.model.DiscoveredStereo
@@ -18,16 +22,25 @@ import com.example.model.LinkConfig
 import com.example.model.LiveTelemetry
 import com.example.model.PairedDeviceInfo
 import com.example.model.StereoSettings
+import com.example.protocol.IncomingMessage
 import com.example.protocol.VeloProtocol
+import com.example.routing.LatLon
+import com.example.routing.PlaceSuggestion
+import com.example.routing.PlannedRouteOption
+import com.example.routing.RouteFormatting
+import com.example.routing.RouteRepository
 import com.example.service.VeloLinkHub
 import com.example.service.VeloLinkService
 import com.example.service.VeloNotificationListenerService
+import kotlinx.coroutines.Job
+import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.SharingStarted
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.flow.stateIn
+import kotlinx.coroutines.flow.update
 import kotlinx.coroutines.launch
 
 data class PermissionsSnapshot(
@@ -38,10 +51,29 @@ data class PermissionsSnapshot(
     val notificationListenerIncluded: Boolean = false
 )
 
+data class RoutePlannerUiState(
+    val originQuery: String = "",
+    val originSuggestions: List<PlaceSuggestion> = emptyList(),
+    val customOrigin: PlaceSuggestion? = null,
+    val editingOrigin: Boolean = false,
+    val destinationQuery: String = "",
+    val destinationSuggestions: List<PlaceSuggestion> = emptyList(),
+    val selectedDestination: PlaceSuggestion? = null,
+    val routeOptions: List<PlannedRouteOption> = emptyList(),
+    val selectedRouteIndex: Int = 0,
+    val isSearchingOrigin: Boolean = false,
+    val isSearchingDestination: Boolean = false,
+    val isCalculatingRoutes: Boolean = false,
+    val errorMessage: String? = null,
+    val routeSentConfirmation: Boolean = false
+)
+
 class VeloLinkViewModel(application: Application) : AndroidViewModel(application) {
 
     private val appContext = application.applicationContext
     private val repository = VeloPreferencesRepository(appContext)
+    private val photoRepository = StereoPhotoRepository(appContext)
+    private val routeRepository = RouteRepository()
 
     val linkConfig: StateFlow<LinkConfig> = repository.linkConfigFlow
         .stateIn(viewModelScope, SharingStarted.WhileSubscribed(5000), LinkConfig())
@@ -56,6 +88,7 @@ class VeloLinkViewModel(application: Application) : AndroidViewModel(application
     val syncFeedback: StateFlow<String?> = VeloLinkHub.lastSyncFeedback
     val currentMediaSummary: StateFlow<String?> = VeloLinkHub.currentMediaSummary
     val lastChatSummary: StateFlow<String?> = VeloLinkHub.lastChatSummary
+    val activeStereoRoute: StateFlow<IncomingMessage.Route?> = VeloLinkHub.activeRoute
 
     private val _permissions = MutableStateFlow(readPermissions())
     val permissions: StateFlow<PermissionsSnapshot> = _permissions.asStateFlow()
@@ -63,8 +96,24 @@ class VeloLinkViewModel(application: Application) : AndroidViewModel(application
     private val _pairedDevices = MutableStateFlow<List<PairedDeviceInfo>>(emptyList())
     val pairedDevices: StateFlow<List<PairedDeviceInfo>> = _pairedDevices.asStateFlow()
 
+    private val _stereoPhotos = MutableStateFlow<List<StoredStereoPhoto>>(emptyList())
+    val stereoPhotos: StateFlow<List<StoredStereoPhoto>> = _stereoPhotos.asStateFlow()
+
+    private val _photosBusy = MutableStateFlow(false)
+    val photosBusy: StateFlow<Boolean> = _photosBusy.asStateFlow()
+
+    private val _routeState = MutableStateFlow(RoutePlannerUiState())
+    val routeState: StateFlow<RoutePlannerUiState> = _routeState.asStateFlow()
+
+    private var destSearchJob: Job? = null
+    private var originSearchJob: Job? = null
+    private var routeSentResetJob: Job? = null
+
     init {
         refreshSystemState()
+        viewModelScope.launch {
+            _stereoPhotos.value = photoRepository.loadPhotos()
+        }
     }
 
     fun refreshSystemState() {
@@ -147,7 +196,27 @@ class VeloLinkViewModel(application: Application) : AndroidViewModel(application
                 repository.setServiceEnabled(true)
             }
             VeloLinkService.start(appContext, VeloLinkService.ACTION_RECONNECT)
-            VeloLinkHub.setFeedback("Reconectando con VeloAuto…")
+            VeloLinkHub.setFeedback("Buscando enlace con VeloAuto…")
+        }
+    }
+
+    fun disconnectNow() {
+        viewModelScope.launch {
+            VeloLinkService.start(appContext, VeloLinkService.ACTION_DISCONNECT)
+            VeloLinkHub.setFeedback("Desconectado del estéreo")
+        }
+    }
+
+    fun scanNsdNow() {
+        viewModelScope.launch {
+            if (!linkConfig.value.nsdAutoDiscovery) {
+                repository.setNsdAutoDiscovery(true)
+            }
+            if (!serviceRunning.value) {
+                repository.setServiceEnabled(true)
+            }
+            VeloLinkService.start(appContext, VeloLinkService.ACTION_SCAN_NSD)
+            VeloLinkHub.setFeedback("Buscando VeloAuto en la red local…")
         }
     }
 
@@ -166,10 +235,10 @@ class VeloLinkViewModel(application: Application) : AndroidViewModel(application
         viewModelScope.launch {
             repository.setManualWifiIp(ip)
             VeloLinkHub.setFeedback(
-                if (ip.isBlank()) "IP manual borrada (solo NSD/BT)"
+                if (ip.isBlank()) "IP manual borrada"
                 else "IP Wi-Fi guardada: ${ip.trim()}"
             )
-            if (serviceRunning.value) {
+            if (ip.isNotBlank() && serviceRunning.value) {
                 VeloLinkService.start(appContext, VeloLinkService.ACTION_RECONNECT)
             }
         }
@@ -187,6 +256,9 @@ class VeloLinkViewModel(application: Application) : AndroidViewModel(application
             } else {
                 repository.setBtDevice(device.name, device.address)
                 VeloLinkHub.setFeedback("Bluetooth seleccionado: ${device.name}")
+                if (serviceRunning.value) {
+                    VeloLinkService.start(appContext, VeloLinkService.ACTION_RECONNECT)
+                }
             }
         }
     }
@@ -255,6 +327,420 @@ class VeloLinkViewModel(application: Application) : AndroidViewModel(application
             if (connected) "Comando reset_cards enviado al estéreo"
             else "Conecta el estéreo para restablecer tarjetas"
         )
+    }
+
+    fun addStereoPhotos(uris: List<Uri>) {
+        if (uris.isEmpty()) return
+        viewModelScope.launch {
+            _photosBusy.value = true
+            val (updated, added) = photoRepository.addPhotosFromUris(uris)
+            _stereoPhotos.value = updated
+            if (added.isEmpty()) {
+                _photosBusy.value = false
+                VeloLinkHub.setFeedback(
+                    if (updated.size >= StereoPhotoRepository.MAX_PHOTOS)
+                        "Límite alcanzado (${StereoPhotoRepository.MAX_PHOTOS}/15 fotos)"
+                    else "No se pudieron cargar las imágenes seleccionadas"
+                )
+                return@launch
+            }
+            val connected = connectionStatus.value is ConnectionStatus.Connected
+            if (connected) {
+                val sent = sendPhotoBatch(added, clearFirst = false)
+                VeloLinkHub.setFeedback("Agregadas y enviadas $sent foto(s) al estéreo")
+            } else {
+                VeloLinkHub.setFeedback("${added.size} foto(s) guardadas (${updated.size}/${StereoPhotoRepository.MAX_PHOTOS})")
+            }
+            _photosBusy.value = false
+        }
+    }
+
+    fun sendAllPhotosToStereo() {
+        val photos = _stereoPhotos.value
+        if (photos.isEmpty()) return
+        if (connectionStatus.value !is ConnectionStatus.Connected) {
+            VeloLinkHub.setFeedback("Conecta el estéreo para enviar las fotos")
+            return
+        }
+        viewModelScope.launch {
+            _photosBusy.value = true
+            val sent = sendPhotoBatch(photos, clearFirst = true)
+            VeloLinkHub.setFeedback("Galería enviada: $sent/${photos.size} foto(s)")
+            _photosBusy.value = false
+        }
+    }
+
+    fun removeStereoPhoto(id: String) {
+        viewModelScope.launch {
+            _stereoPhotos.value = photoRepository.removePhoto(id)
+        }
+    }
+
+    fun clearAllPhotos() {
+        viewModelScope.launch {
+            _photosBusy.value = true
+            photoRepository.clearAll()
+            _stereoPhotos.value = emptyList()
+            val queued = VeloLinkHub.enqueueSend(VeloProtocol.encodeClearPhotos())
+            val connected = connectionStatus.value is ConnectionStatus.Connected
+            VeloLinkHub.setFeedback(
+                if (connected && queued) "Fotos borradas en teléfono y estéreo (clear_photos)"
+                else "Fotos borradas localmente"
+            )
+            _photosBusy.value = false
+        }
+    }
+
+    private suspend fun sendPhotoBatch(
+        photos: List<StoredStereoPhoto>,
+        clearFirst: Boolean
+    ): Int {
+        var sentCount = 0
+        photos.forEachIndexed { index, photo ->
+            val b64 = photoRepository.readBase64NoWrap(photo) ?: return@forEachIndexed
+            val isFirst = index == 0
+            val isLast = index == photos.lastIndex
+            val packet = VeloProtocol.encodePhoto(
+                id = photo.id,
+                b64 = b64,
+                clr = clearFirst && isFirst,
+                last = isLast
+            )
+            if (VeloLinkHub.enqueueSend(packet)) {
+                sentCount++
+            }
+            if (!isLast) {
+                delay(VeloProtocol.PHOTO_BATCH_DELAY_MS)
+            }
+        }
+        return sentCount
+    }
+
+    fun onRouteDestinationQueryChange(query: String) {
+        _routeState.update {
+            it.copy(
+                destinationQuery = query,
+                errorMessage = null,
+                routeSentConfirmation = false
+            )
+        }
+        destSearchJob?.cancel()
+        if (query.trim().length < 3) {
+            _routeState.update { it.copy(destinationSuggestions = emptyList(), isSearchingDestination = false) }
+            return
+        }
+        destSearchJob = viewModelScope.launch {
+            delay(500L)
+            executeDestinationSearch(query)
+        }
+    }
+
+    fun searchRouteDestinationNow() {
+        val query = _routeState.value.destinationQuery
+        if (query.trim().length < 2) return
+        destSearchJob?.cancel()
+        destSearchJob = viewModelScope.launch {
+            executeDestinationSearch(query)
+        }
+    }
+
+    private suspend fun executeDestinationSearch(query: String) {
+        _routeState.update { it.copy(isSearchingDestination = true, errorMessage = null) }
+        val near = resolveCurrentPhoneGps()
+        routeRepository.searchPlaces(query, near)
+            .onSuccess { places ->
+                _routeState.update {
+                    it.copy(
+                        destinationSuggestions = places,
+                        isSearchingDestination = false,
+                        errorMessage = if (places.isEmpty()) "Sin resultados para \"$query\"" else null
+                    )
+                }
+            }
+            .onFailure {
+                _routeState.update {
+                    it.copy(
+                        isSearchingDestination = false,
+                        errorMessage = "No se pudo consultar Nominatim. Revisa tu conexión."
+                    )
+                }
+            }
+    }
+
+    fun selectRouteDestination(place: PlaceSuggestion) {
+        destSearchJob?.cancel()
+        _routeState.update {
+            it.copy(
+                destinationQuery = place.shortName,
+                selectedDestination = place,
+                destinationSuggestions = emptyList(),
+                routeSentConfirmation = false,
+                errorMessage = null
+            )
+        }
+        calculateRoutesIfReady()
+    }
+
+    fun setEditingRouteOrigin(editing: Boolean) {
+        _routeState.update {
+            it.copy(
+                editingOrigin = editing,
+                originQuery = if (editing) it.customOrigin?.shortName.orEmpty() else "",
+                originSuggestions = emptyList(),
+                errorMessage = null
+            )
+        }
+    }
+
+    fun onRouteOriginQueryChange(query: String) {
+        _routeState.update { it.copy(originQuery = query, errorMessage = null) }
+        originSearchJob?.cancel()
+        if (query.trim().length < 3) {
+            _routeState.update { it.copy(originSuggestions = emptyList(), isSearchingOrigin = false) }
+            return
+        }
+        originSearchJob = viewModelScope.launch {
+            delay(500L)
+            executeOriginSearch(query)
+        }
+    }
+
+    fun searchRouteOriginNow() {
+        val query = _routeState.value.originQuery
+        if (query.trim().length < 2) return
+        originSearchJob?.cancel()
+        originSearchJob = viewModelScope.launch {
+            executeOriginSearch(query)
+        }
+    }
+
+    private suspend fun executeOriginSearch(query: String) {
+        _routeState.update { it.copy(isSearchingOrigin = true, errorMessage = null) }
+        val near = resolveCurrentPhoneGps()
+        routeRepository.searchPlaces(query, near)
+            .onSuccess { places ->
+                _routeState.update {
+                    it.copy(
+                        originSuggestions = places,
+                        isSearchingOrigin = false,
+                        errorMessage = if (places.isEmpty()) "Sin resultados para el origen" else null
+                    )
+                }
+            }
+            .onFailure {
+                _routeState.update {
+                    it.copy(
+                        isSearchingOrigin = false,
+                        errorMessage = "No se pudo buscar el origen en Nominatim."
+                    )
+                }
+            }
+    }
+
+    fun selectRouteOrigin(place: PlaceSuggestion) {
+        originSearchJob?.cancel()
+        _routeState.update {
+            it.copy(
+                customOrigin = place,
+                originQuery = place.shortName,
+                originSuggestions = emptyList(),
+                editingOrigin = false,
+                routeSentConfirmation = false,
+                errorMessage = null
+            )
+        }
+        calculateRoutesIfReady()
+    }
+
+    fun resetRouteOriginToGps() {
+        _routeState.update {
+            it.copy(
+                customOrigin = null,
+                originQuery = "",
+                originSuggestions = emptyList(),
+                editingOrigin = false,
+                routeSentConfirmation = false,
+                errorMessage = null
+            )
+        }
+        calculateRoutesIfReady()
+    }
+
+    fun selectRouteOption(index: Int) {
+        _routeState.update { it.copy(selectedRouteIndex = index, routeSentConfirmation = false) }
+    }
+
+    fun currentPhoneGps(): LatLon? = resolveCurrentPhoneGps()
+
+    private fun calculateRoutesIfReady() {
+        val current = _routeState.value
+        val dest = current.selectedDestination ?: return
+        val origin = current.customOrigin?.latLon ?: resolveCurrentPhoneGps()
+        if (origin == null) {
+            _routeState.update {
+                it.copy(
+                    routeOptions = emptyList(),
+                    isCalculatingRoutes = false,
+                    errorMessage = "Sin GPS del teléfono. Elige un origen personalizado o activa Ubicación."
+                )
+            }
+            return
+        }
+
+        viewModelScope.launch {
+            _routeState.update {
+                it.copy(
+                    isCalculatingRoutes = true,
+                    errorMessage = null,
+                    routeSentConfirmation = false
+                )
+            }
+            routeRepository.fetchRoutes(origin, dest.latLon)
+                .onSuccess { options ->
+                    if (options.isEmpty()) {
+                        _routeState.update {
+                            it.copy(
+                                routeOptions = emptyList(),
+                                isCalculatingRoutes = false,
+                                errorMessage = "OSRM no encontró rutas vehiculares para este trayecto."
+                            )
+                        }
+                    } else {
+                        _routeState.update {
+                            it.copy(
+                                routeOptions = options,
+                                selectedRouteIndex = options.first().index,
+                                isCalculatingRoutes = false,
+                                errorMessage = null
+                            )
+                        }
+                    }
+                }
+                .onFailure {
+                    _routeState.update {
+                        it.copy(
+                            routeOptions = emptyList(),
+                            isCalculatingRoutes = false,
+                            errorMessage = "Error al calcular rutas con OSRM. Intenta de nuevo."
+                        )
+                    }
+                }
+        }
+    }
+
+    fun sendSelectedRouteToStereo() {
+        val state = _routeState.value
+        val dest = state.selectedDestination ?: return
+        val route = state.routeOptions.firstOrNull { it.index == state.selectedRouteIndex }
+            ?: state.routeOptions.firstOrNull()
+            ?: return
+
+        val originPlace = state.customOrigin
+        val phoneGps = resolveCurrentPhoneGps()
+        val olat = originPlace?.lat ?: phoneGps?.lat
+        val olon = originPlace?.lon ?: phoneGps?.lon
+        val oname = originPlace?.shortName ?: if (phoneGps != null) "Mi GPS" else null
+
+        val packet = VeloProtocol.encodeRoute(
+            name = dest.shortName,
+            dlat = dest.lat,
+            dlon = dest.lon,
+            olat = olat,
+            olon = olon,
+            oname = oname,
+            dist = route.distanceMeters,
+            dur = route.durationSeconds,
+            idx = route.index,
+            lbl = route.label,
+            poly = route.encodedPolyline,
+            clr = false
+        )
+
+        val queued = VeloLinkHub.enqueueSend(packet)
+        val connected = connectionStatus.value is ConnectionStatus.Connected
+        if (connected && queued) {
+            VeloLinkHub.setActiveRoute(
+                IncomingMessage.Route(
+                    name = dest.shortName,
+                    dlat = dest.lat,
+                    dlon = dest.lon,
+                    olat = olat,
+                    olon = olon,
+                    oname = oname,
+                    dist = route.distanceMeters,
+                    dur = route.durationSeconds,
+                    idx = route.index,
+                    lbl = route.label,
+                    poly = route.encodedPolyline,
+                    clr = false
+                )
+            )
+            _routeState.update { it.copy(routeSentConfirmation = true) }
+            VeloLinkHub.setFeedback("Ruta enviada: ${dest.shortName} (${RouteFormatting.formatSummary(route.distanceMeters, route.durationSeconds)})")
+            routeSentResetJob?.cancel()
+            routeSentResetJob = viewModelScope.launch {
+                delay(2800L)
+                _routeState.update { it.copy(routeSentConfirmation = false) }
+            }
+        } else {
+            VeloLinkHub.setFeedback("Conecta el estéreo para enviar la ruta")
+        }
+    }
+
+    fun clearRoute() {
+        destSearchJob?.cancel()
+        originSearchJob?.cancel()
+        routeSentResetJob?.cancel()
+        _routeState.update {
+            RoutePlannerUiState(customOrigin = it.customOrigin)
+        }
+        VeloLinkHub.setActiveRoute(null)
+        val sentClearRoute = VeloLinkHub.enqueueSend(VeloProtocol.encodeClearRoutePacket())
+        val sentClearCmd = VeloLinkHub.enqueueSend(VeloProtocol.encodeClearRouteCommand())
+        val connected = connectionStatus.value is ConnectionStatus.Connected
+        VeloLinkHub.setFeedback(
+            if (connected && (sentClearRoute || sentClearCmd)) "Ruta quitada del teléfono y estéreo"
+            else "Ruta limpiada localmente"
+        )
+    }
+
+    @SuppressLint("MissingPermission")
+    private fun resolveCurrentPhoneGps(): LatLon? {
+        val t = telemetry.value
+        if (t.lastLat != null && t.lastLon != null) {
+            return LatLon(t.lastLat, t.lastLon)
+        }
+        val fine = ContextCompat.checkSelfPermission(
+            appContext, Manifest.permission.ACCESS_FINE_LOCATION
+        ) == PackageManager.PERMISSION_GRANTED
+        val coarse = ContextCompat.checkSelfPermission(
+            appContext, Manifest.permission.ACCESS_COARSE_LOCATION
+        ) == PackageManager.PERMISSION_GRANTED
+        if (!fine && !coarse) return null
+
+        return try {
+            val lm = appContext.getSystemService(Context.LOCATION_SERVICE) as? LocationManager ?: return null
+            val candidates = listOf(
+                LocationManager.GPS_PROVIDER,
+                LocationManager.NETWORK_PROVIDER,
+                LocationManager.PASSIVE_PROVIDER
+            ).mapNotNull { provider ->
+                try {
+                    lm.getLastKnownLocation(provider)
+                } catch (_: Exception) {
+                    null
+                }
+            }
+            val best = candidates.maxByOrNull { it.time } ?: return null
+            VeloLinkHub.updateTelemetry {
+                if (it.lastLat == null || it.lastLon == null) {
+                    it.copy(lastLat = best.latitude, lastLon = best.longitude)
+                } else it
+            }
+            LatLon(best.latitude, best.longitude)
+        } catch (_: Exception) {
+            null
+        }
     }
 
     fun clearFeedback() {

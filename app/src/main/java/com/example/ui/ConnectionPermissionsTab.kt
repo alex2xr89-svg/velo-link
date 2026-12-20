@@ -31,11 +31,13 @@ import androidx.compose.material.icons.rounded.Bluetooth
 import androidx.compose.material.icons.rounded.CheckCircle
 import androidx.compose.material.icons.rounded.GraphicEq
 import androidx.compose.material.icons.rounded.Link
+import androidx.compose.material.icons.rounded.LinkOff
 import androidx.compose.material.icons.rounded.LocationOn
 import androidx.compose.material.icons.rounded.Notifications
 import androidx.compose.material.icons.rounded.NotificationsActive
 import androidx.compose.material.icons.rounded.PowerSettingsNew
 import androidx.compose.material.icons.rounded.Refresh
+import androidx.compose.material.icons.rounded.Search
 import androidx.compose.material.icons.rounded.Security
 import androidx.compose.material.icons.rounded.Sensors
 import androidx.compose.material.icons.rounded.Wifi
@@ -205,20 +207,41 @@ fun ConnectionPermissionsTab(
                         }
                     }
                     Spacer(modifier = Modifier.width(8.dp))
-                    OutlinedButton(
-                        onClick = { viewModel.reconnectNow() },
-                        border = BorderStroke(1.dp, BorderSubtle),
-                        contentPadding = PaddingValues(horizontal = 12.dp, vertical = 8.dp),
-                        modifier = Modifier.testTag("reconnect_button")
-                    ) {
-                        Icon(
-                            imageVector = Icons.Rounded.Refresh,
-                            contentDescription = "Reconectar",
-                            tint = NeonGreen,
-                            modifier = Modifier.size(16.dp)
-                        )
-                        Spacer(modifier = Modifier.width(6.dp))
-                        Text("Enlazar", color = NeonGreen)
+                    val isLinkedOrBusy = connectionStatus is ConnectionStatus.Connected ||
+                        connectionStatus is ConnectionStatus.Connecting ||
+                        connectionStatus is ConnectionStatus.Discovering
+                    if (isLinkedOrBusy) {
+                        OutlinedButton(
+                            onClick = { viewModel.disconnectNow() },
+                            border = BorderStroke(1.dp, StatusError.copy(alpha = 0.65f)),
+                            contentPadding = PaddingValues(horizontal = 12.dp, vertical = 8.dp),
+                            modifier = Modifier.testTag("disconnect_button")
+                        ) {
+                            Icon(
+                                imageVector = Icons.Rounded.LinkOff,
+                                contentDescription = "Desconectar",
+                                tint = StatusError,
+                                modifier = Modifier.size(16.dp)
+                            )
+                            Spacer(modifier = Modifier.width(6.dp))
+                            Text("Desconectar", color = StatusError)
+                        }
+                    } else {
+                        OutlinedButton(
+                            onClick = { viewModel.reconnectNow() },
+                            border = BorderStroke(1.dp, BorderSubtle),
+                            contentPadding = PaddingValues(horizontal = 12.dp, vertical = 8.dp),
+                            modifier = Modifier.testTag("reconnect_button")
+                        ) {
+                            Icon(
+                                imageVector = Icons.Rounded.Refresh,
+                                contentDescription = "Enlazar",
+                                tint = NeonGreen,
+                                modifier = Modifier.size(16.dp)
+                            )
+                            Spacer(modifier = Modifier.width(6.dp))
+                            Text("Enlazar", color = NeonGreen)
+                        }
                     }
                 }
             }
@@ -232,13 +255,35 @@ fun ConnectionPermissionsTab(
                 tag = "TCP ${VeloConstants.TCP_PORT}"
             ) {
                 VeloSwitchRow(
-                    title = "Detección automática NSD",
-                    subtitle = "${VeloConstants.NSD_SERVICE_TYPE} · ${VeloConstants.NSD_SERVICE_NAME}",
+                    title = "Detección por NSD al enlazar",
+                    subtitle = "${VeloConstants.NSD_SERVICE_TYPE} · ${VeloConstants.NSD_SERVICE_NAME} (no insiste al desconectar)",
                     checked = linkConfig.nsdAutoDiscovery,
                     onCheckedChange = { viewModel.setNsdAutoDiscovery(it) },
                     testTag = "nsd_auto_switch",
                     icon = Icons.Rounded.Wifi
                 )
+                Row(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .padding(start = 16.dp, end = 16.dp, bottom = 12.dp),
+                    horizontalArrangement = Arrangement.End
+                ) {
+                    OutlinedButton(
+                        onClick = { viewModel.scanNsdNow() },
+                        border = BorderStroke(1.dp, BorderSubtle),
+                        contentPadding = PaddingValues(horizontal = 12.dp, vertical = 8.dp),
+                        modifier = Modifier.testTag("scan_nsd_button")
+                    ) {
+                        Icon(
+                            imageVector = Icons.Rounded.Search,
+                            contentDescription = "Buscar en red local",
+                            tint = NeonGreen,
+                            modifier = Modifier.size(16.dp)
+                        )
+                        Spacer(modifier = Modifier.width(6.dp))
+                        Text("Buscar ahora", color = NeonGreen)
+                    }
+                }
 
                 if (discoveredStereos.isNotEmpty()) {
                     VeloDivider()

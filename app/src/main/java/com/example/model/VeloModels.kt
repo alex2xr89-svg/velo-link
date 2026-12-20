@@ -213,6 +213,8 @@ data class LiveTelemetry(
     val isCharging: Boolean = false,
     val chargeSource: String = "none",
     val batteryTempC: Float = 0f,
+    val lastLat: Double? = null,
+    val lastLon: Double? = null,
     val lastSpeedKmh: Float? = null,
     val lastAccuracyM: Int? = null,
     val lastCommand: String? = null,

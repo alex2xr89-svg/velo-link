@@ -101,7 +101,12 @@ class VeloLinkService : Service() {
             val accM = if (location.hasAccuracy()) location.accuracy.toInt() else 15
             val ts = System.currentTimeMillis()
             VeloLinkHub.updateTelemetry {
-                it.copy(lastSpeedKmh = speedKmh, lastAccuracyM = accM)
+                it.copy(
+                    lastLat = location.latitude,
+                    lastLon = location.longitude,
+                    lastSpeedKmh = speedKmh,
+                    lastAccuracyM = accM
+                )
             }
             if (currentConfig.sendGps && transport.isConnected) {
                 serviceScope.launch {
@@ -139,11 +144,7 @@ class VeloLinkService : Service() {
                 handleIncomingLine(line)
             },
             onDisconnected = { reason ->
-                VeloLinkHub.setConnectionStatus(
-                    if (reason.isNullOrBlank()) ConnectionStatus.Disconnected
-                    else ConnectionStatus.Error(reason)
-                )
-                updateNotification("Reconectando con VeloAuto…")
+                handleDisconnected(reason, userInitiated = false)
             }
         )
 
@@ -152,12 +153,19 @@ class VeloLinkService : Service() {
     }
 
     override fun onStartCommand(intent: Intent?, flags: Int, startId: Int): Int {
-        if (intent?.action == ACTION_STOP) {
-            serviceScope.launch {
-                repository.setServiceEnabled(false)
+        when (intent?.action) {
+            ACTION_STOP -> {
+                serviceScope.launch {
+                    repository.setServiceEnabled(false)
+                }
+                handleDisconnected(null, userInitiated = true)
+                stopSelf()
+                return START_NOT_STICKY
             }
-            stopSelf()
-            return START_NOT_STICKY
+            ACTION_DISCONNECT -> {
+                handleDisconnected("Desconectado manualmente", userInitiated = true)
+                return START_STICKY
+            }
         }
 
         if (!startForegroundSafe()) {
@@ -168,11 +176,21 @@ class VeloLinkService : Service() {
 
         VeloLinkHub.setServiceRunning(true)
 
-        if (intent?.action == ACTION_RECONNECT) {
-            transport.closeActiveSocket()
-            restartConnectionLoop()
-        } else if (connectionLoopJob?.isActive != true) {
-            restartConnectionLoop()
+        when (intent?.action) {
+            ACTION_RECONNECT -> {
+                transport.stopNsdDiscovery()
+                transport.closeActiveSocket(intentional = true)
+                startSingleConnectAttempt(allowNsdIfMissing = true)
+            }
+            ACTION_SCAN_NSD -> {
+                startTimedNsdScan()
+            }
+            else -> {
+                // Only run a single connect attempt if explicitly started while disconnected
+                if (!transport.isConnected && connectionLoopJob?.isActive != true) {
+                    startSingleConnectAttempt(allowNsdIfMissing = true)
+                }
+            }
         }
 
         return START_STICKY
@@ -250,15 +268,7 @@ class VeloLinkService : Service() {
                 } else if (!cfg.sendGps && prevGps) {
                     stopLocationUpdates()
                 }
-                if (cfg.nsdAutoDiscovery) {
-                    transport.startNsdDiscovery { stereo ->
-                        if (!transport.isConnected && currentConfig.serviceEnabled) {
-                            serviceScope.launch {
-                                transport.connectTcp(stereo.host, stereo.port)
-                            }
-                        }
-                    }
-                } else {
+                if (!cfg.nsdAutoDiscovery) {
                     transport.stopNsdDiscovery()
                 }
             }
@@ -274,36 +284,83 @@ class VeloLinkService : Service() {
         }
     }
 
-    private fun restartConnectionLoop() {
+    private fun handleDisconnected(reason: String?, userInitiated: Boolean) {
+        connectionLoopJob?.cancel()
+        connectionLoopJob = null
+        transport.stopNsdDiscovery()
+        if (userInitiated) {
+            transport.closeActiveSocket(intentional = true)
+            VeloLinkHub.setConnectionStatus(ConnectionStatus.Disconnected)
+            updateNotification("Desconectado · toca Enlazar para conectar")
+            VeloLinkHub.setFeedback("Desconectado del estéreo")
+        } else {
+            // Stay disconnected without retrying or launching NSD chooser until user assigns/links again
+            VeloLinkHub.setConnectionStatus(ConnectionStatus.Disconnected)
+            updateNotification("Desconectado · toca Enlazar para reconectar")
+            if (!reason.isNullOrBlank()) {
+                VeloLinkHub.setFeedback("$reason · Reconexión automática pausada")
+            }
+        }
+    }
+
+    private fun startSingleConnectAttempt(allowNsdIfMissing: Boolean) {
         connectionLoopJob?.cancel()
         connectionLoopJob = serviceScope.launch {
             startLocationUpdatesIfPermitted()
-            while (isActive) {
-                val cfg = repository.linkConfigFlow.first()
-                currentConfig = cfg
+            val cfg = repository.linkConfigFlow.first()
+            currentConfig = cfg
+            if (transport.isConnected) return@launch
+
+            val discovered = VeloLinkHub.discoveredStereos.value.firstOrNull()
+            val connectedTcp = when {
+                cfg.manualWifiIp.isNotBlank() ->
+                    transport.connectTcp(cfg.manualWifiIp, VeloConstants.TCP_PORT)
+                discovered != null ->
+                    transport.connectTcp(discovered.host, discovered.port)
+                else -> false
+            }
+            if (connectedTcp) return@launch
+
+            if (cfg.btDeviceAddress.isNotBlank()) {
+                val connectedBt = transport.connectRfcomm(cfg.btDeviceAddress, cfg.btDeviceName)
+                if (connectedBt) return@launch
+            }
+
+            if (allowNsdIfMissing && cfg.nsdAutoDiscovery && !transport.isConnected) {
+                startTimedNsdScan()
+            } else if (!transport.isConnected) {
+                VeloLinkHub.setConnectionStatus(ConnectionStatus.Disconnected)
+                updateNotification("Sin conexión · asigna IP, BT o pulsa Buscar")
+            }
+        }
+    }
+
+    private fun startTimedNsdScan() {
+        connectionLoopJob?.cancel()
+        connectionLoopJob = serviceScope.launch {
+            val cfg = repository.linkConfigFlow.first()
+            currentConfig = cfg
+            if (!cfg.nsdAutoDiscovery) {
+                VeloLinkHub.setFeedback("Activa la detección NSD para buscar en red local")
+                return@launch
+            }
+            updateNotification("Buscando VeloAuto en red local…")
+            transport.startNsdDiscovery { stereo ->
                 if (!transport.isConnected) {
-                    val discovered = VeloLinkHub.discoveredStereos.value.firstOrNull()
-                    val connectedTcp = when {
-                        cfg.manualWifiIp.isNotBlank() ->
-                            transport.connectTcp(cfg.manualWifiIp, VeloConstants.TCP_PORT)
-                        discovered != null ->
-                            transport.connectTcp(discovered.host, discovered.port)
-                        else -> false
-                    }
-                    if (!connectedTcp && cfg.btDeviceAddress.isNotBlank()) {
-                        transport.connectRfcomm(cfg.btDeviceAddress, cfg.btDeviceName)
-                    }
-                    if (!transport.isConnected && cfg.nsdAutoDiscovery) {
-                        transport.startNsdDiscovery { stereo ->
-                            if (!transport.isConnected) {
-                                serviceScope.launch {
-                                    transport.connectTcp(stereo.host, stereo.port)
-                                }
-                            }
-                        }
+                    serviceScope.launch {
+                        transport.stopNsdDiscovery()
+                        transport.connectTcp(stereo.host, stereo.port)
                     }
                 }
-                delay(6500L)
+            }
+            delay(15_000L)
+            if (transport.isDiscoveringNsd) {
+                transport.stopNsdDiscovery()
+                if (!transport.isConnected) {
+                    VeloLinkHub.setConnectionStatus(ConnectionStatus.Disconnected)
+                    updateNotification("Búsqueda finalizada · sin estéreo detectado")
+                    VeloLinkHub.setFeedback("No se detectó VeloAuto en la red")
+                }
             }
         }
     }
@@ -340,14 +397,32 @@ class VeloLinkService : Service() {
             }
             is IncomingMessage.Command -> {
                 VeloLinkHub.updateTelemetry { it.copy(lastCommand = msg.act) }
-                if (currentConfig.sendMedia) {
+                if (msg.act == VeloProtocol.ACTION_CLEAR_ROUTE) {
+                    VeloLinkHub.setActiveRoute(null)
+                    VeloLinkHub.setFeedback("Ruta eliminada desde el estéreo")
+                } else if (currentConfig.sendMedia) {
+                    val isSkip = msg.act == "next" || msg.act == "prev"
                     val handledBySession =
                         VeloLinkHub.activeMediaCommandHandler?.invoke(msg.act, msg.value) == true
                     if (!handledBySession) {
                         dispatchMediaCommand(msg.act)
+                        if (isSkip) {
+                            VeloLinkHub.onTrackSkipTrigger?.invoke()
+                        }
                     }
                 }
             }
+            is IncomingMessage.Route -> {
+                if (msg.clr) {
+                    VeloLinkHub.setActiveRoute(null)
+                    VeloLinkHub.setFeedback("Ruta eliminada desde el estéreo")
+                } else {
+                    VeloLinkHub.setActiveRoute(msg)
+                    val label = msg.name.ifBlank { "destino" }
+                    VeloLinkHub.setFeedback("Ruta recibida del estéreo: $label")
+                }
+            }
+            is IncomingMessage.Photo -> Unit
             is IncomingMessage.Unknown -> Unit
         }
     }
@@ -470,6 +545,8 @@ class VeloLinkService : Service() {
         const val ACTION_START = "com.example.action.VELO_START"
         const val ACTION_STOP = "com.example.action.VELO_STOP"
         const val ACTION_RECONNECT = "com.example.action.VELO_RECONNECT"
+        const val ACTION_DISCONNECT = "com.example.action.VELO_DISCONNECT"
+        const val ACTION_SCAN_NSD = "com.example.action.VELO_SCAN_NSD"
 
         fun start(context: Context, action: String = ACTION_START) {
             val intent = Intent(context, VeloLinkService::class.java).apply {

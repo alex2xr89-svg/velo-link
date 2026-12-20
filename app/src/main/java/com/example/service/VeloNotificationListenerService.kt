@@ -5,10 +5,12 @@ import android.content.ComponentName
 import android.content.Context
 import android.content.Intent
 import android.graphics.Bitmap
+import android.graphics.BitmapFactory
 import android.media.MediaMetadata
 import android.media.session.MediaController
 import android.media.session.MediaSessionManager
 import android.media.session.PlaybackState
+import android.net.Uri
 import android.os.Build
 import android.os.SystemClock
 import android.provider.Settings
@@ -27,6 +29,10 @@ import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.collectLatest
 import kotlinx.coroutines.isActive
 import kotlinx.coroutines.launch
+import java.io.File
+import java.io.InputStream
+import java.net.HttpURLConnection
+import java.net.URL
 
 class VeloNotificationListenerService : NotificationListenerService() {
 
@@ -38,9 +44,21 @@ class VeloNotificationListenerService : NotificationListenerService() {
     private var activeController: MediaController? = null
     private var currentConfig = LinkConfig()
     private var progressJob: Job? = null
+    private var artFetchJob: Job? = null
+    private var skipResyncJob: Job? = null
 
-    private var lastArtTrackKey: String? = null
+    @Volatile
+    private var lastSentArtTrackKey: String? = null
+
+    @Volatile
+    private var cachedArtTrackKey: String? = null
+
+    @Volatile
     private var cachedArtBase64: String? = null
+
+    @Volatile
+    private var inFlightArtKey: String? = null
+
     private var lastChatSignature: String? = null
     private var lastChatTimeMs: Long = 0L
 
@@ -81,22 +99,12 @@ class VeloNotificationListenerService : NotificationListenerService() {
             }
         }
 
-        VeloLinkHub.activeMediaCommandHandler = { action, value ->
-            handleRemoteMediaCommand(action, value)
-        }
-        VeloLinkHub.onConnectedMediaTrigger = {
-            pushCurrentMedia(forceIncludeArt = true)
-        }
+        registerHubHooks()
     }
 
     override fun onListenerConnected() {
         super.onListenerConnected()
-        VeloLinkHub.activeMediaCommandHandler = { action, value ->
-            handleRemoteMediaCommand(action, value)
-        }
-        VeloLinkHub.onConnectedMediaTrigger = {
-            pushCurrentMedia(forceIncludeArt = true)
-        }
+        registerHubHooks()
         registerSessionListener()
         refreshActiveSessions()
     }
@@ -109,12 +117,27 @@ class VeloNotificationListenerService : NotificationListenerService() {
 
     override fun onDestroy() {
         progressJob?.cancel()
+        artFetchJob?.cancel()
+        skipResyncJob?.cancel()
         unregisterSessionListener()
         detachController()
         VeloLinkHub.activeMediaCommandHandler = null
         VeloLinkHub.onConnectedMediaTrigger = null
+        VeloLinkHub.onTrackSkipTrigger = null
         scope.cancel()
         super.onDestroy()
+    }
+
+    private fun registerHubHooks() {
+        VeloLinkHub.activeMediaCommandHandler = { action, value ->
+            handleRemoteMediaCommand(action, value)
+        }
+        VeloLinkHub.onConnectedMediaTrigger = {
+            pushCurrentMedia(forceIncludeArt = true)
+        }
+        VeloLinkHub.onTrackSkipTrigger = {
+            onTrackSkippedScheduleResync()
+        }
     }
 
     private fun registerSessionListener() {
@@ -195,6 +218,31 @@ class VeloNotificationListenerService : NotificationListenerService() {
         }
     }
 
+    private fun clearArtCache() {
+        lastSentArtTrackKey = null
+        cachedArtTrackKey = null
+        cachedArtBase64 = null
+        inFlightArtKey = null
+        artFetchJob?.cancel()
+    }
+
+    private fun onTrackSkippedScheduleResync() {
+        clearArtCache()
+        skipResyncJob?.cancel()
+        skipResyncJob = scope.launch {
+            val delaysMs = listOf(350L, 900L, 1800L)
+            var elapsed = 0L
+            for (target in delaysMs) {
+                val wait = (target - elapsed).coerceAtLeast(0L)
+                delay(wait)
+                elapsed = target
+                if (currentConfig.sendMedia) {
+                    pushCurrentMedia(forceIncludeArt = true)
+                }
+            }
+        }
+    }
+
     private fun pushCurrentMedia(forceIncludeArt: Boolean) {
         val controller = activeController ?: return
         val metadata = controller.metadata
@@ -222,28 +270,185 @@ class VeloNotificationListenerService : NotificationListenerService() {
         if (!currentConfig.sendMedia) return
 
         val trackKey = "$source|$title|$artist|$album"
-        val trackChanged = trackKey != lastArtTrackKey
-        if (trackChanged) {
-            lastArtTrackKey = trackKey
-            val bitmap: Bitmap? = metadata?.getBitmap(MediaMetadata.METADATA_KEY_ALBUM_ART)
-                ?: metadata?.getBitmap(MediaMetadata.METADATA_KEY_ART)
-                ?: metadata?.getBitmap(MediaMetadata.METADATA_KEY_DISPLAY_ICON)
-            cachedArtBase64 = bitmap?.let { VeloProtocol.encodeCompactAlbumArt(it, maxDimPx = 160, quality = 68) }
+        val artAlreadySentForTrack = trackKey == lastSentArtTrackKey && !cachedArtBase64.isNullOrEmpty()
+        val needArt = forceIncludeArt || !artAlreadySentForTrack
+
+        var artToSend: String? = null
+        if (needArt) {
+            if (trackKey == cachedArtTrackKey && !cachedArtBase64.isNullOrEmpty()) {
+                artToSend = cachedArtBase64
+            } else {
+                val embeddedBitmap: Bitmap? = metadata?.getBitmap(MediaMetadata.METADATA_KEY_ALBUM_ART)
+                    ?: metadata?.getBitmap(MediaMetadata.METADATA_KEY_ART)
+                    ?: metadata?.getBitmap(MediaMetadata.METADATA_KEY_DISPLAY_ICON)
+                val encodedEmbedded = embeddedBitmap?.let {
+                    VeloProtocol.encodeCompactAlbumArt(
+                        it,
+                        maxDimPx = VeloProtocol.ALBUM_ART_MAX_DIM_PX,
+                        quality = VeloProtocol.ALBUM_ART_JPEG_QUALITY
+                    )
+                }
+                if (!encodedEmbedded.isNullOrEmpty()) {
+                    cachedArtTrackKey = trackKey
+                    cachedArtBase64 = encodedEmbedded
+                    artToSend = encodedEmbedded
+                } else {
+                    val uriCandidate = metadata?.getString(MediaMetadata.METADATA_KEY_ALBUM_ART_URI)
+                        ?.takeIf { it.isNotBlank() }
+                        ?: metadata?.getString(MediaMetadata.METADATA_KEY_ART_URI)
+                            ?.takeIf { it.isNotBlank() }
+                        ?: metadata?.getString(MediaMetadata.METADATA_KEY_DISPLAY_ICON_URI)
+                            ?.takeIf { it.isNotBlank() }
+                    if (uriCandidate != null && inFlightArtKey != "$trackKey|$uriCandidate") {
+                        fetchArtworkAsync(trackKey, uriCandidate, title, artist, album, posMs, durationMs, isPlaying, speed, source)
+                    }
+                }
+            }
         }
 
-        val artToSend = if (forceIncludeArt || trackChanged) cachedArtBase64 else null
-        val line = VeloProtocol.encodeMedia(
-            title = title,
-            artist = artist,
-            album = album,
-            positionMs = posMs,
-            durationMs = durationMs,
-            isPlaying = isPlaying,
-            speed = speed,
-            source = source,
-            artBase64 = artToSend
+        // Only mark lastSentArtTrackKey when we actually have and send a non-null Base64 JPEG
+        val sent = VeloLinkHub.enqueueSend(
+            VeloProtocol.encodeMedia(
+                title = title,
+                artist = artist,
+                album = album,
+                positionMs = posMs,
+                durationMs = durationMs,
+                isPlaying = isPlaying,
+                speed = speed,
+                source = source,
+                artBase64 = artToSend
+            )
         )
-        VeloLinkHub.enqueueSend(line)
+        if (sent && !artToSend.isNullOrEmpty()) {
+            lastSentArtTrackKey = trackKey
+        }
+    }
+
+    private fun fetchArtworkAsync(
+        trackKey: String,
+        artUriString: String,
+        title: String,
+        artist: String,
+        album: String,
+        posMs: Long,
+        durationMs: Long,
+        isPlaying: Boolean,
+        speed: Float,
+        source: String
+    ) {
+        val fetchToken = "$trackKey|$artUriString"
+        inFlightArtKey = fetchToken
+        artFetchJob?.cancel()
+        artFetchJob = scope.launch {
+            try {
+                val bitmap = loadBitmapFromUri(artUriString)
+                val b64 = bitmap?.let {
+                    val encoded = VeloProtocol.encodeCompactAlbumArt(
+                        it,
+                        maxDimPx = VeloProtocol.ALBUM_ART_MAX_DIM_PX,
+                        quality = VeloProtocol.ALBUM_ART_JPEG_QUALITY
+                    )
+                    it.recycle()
+                    encoded
+                }
+                if (inFlightArtKey != fetchToken) return@launch
+                if (!b64.isNullOrEmpty() && currentConfig.sendMedia) {
+                    cachedArtTrackKey = trackKey
+                    cachedArtBase64 = b64
+                    val latestController = activeController
+                    val latestMeta = latestController?.metadata
+                    val latestPlayback = latestController?.playbackState
+                    val curTitle = latestMeta?.getString(MediaMetadata.METADATA_KEY_TITLE)
+                        ?: latestMeta?.getString(MediaMetadata.METADATA_KEY_DISPLAY_TITLE)
+                        ?: title
+                    val curArtist = latestMeta?.getString(MediaMetadata.METADATA_KEY_ARTIST)
+                        ?: latestMeta?.getString(MediaMetadata.METADATA_KEY_ALBUM_ARTIST)
+                        ?: latestMeta?.getString(MediaMetadata.METADATA_KEY_DISPLAY_SUBTITLE)
+                        ?: artist
+                    val curAlbum = latestMeta?.getString(MediaMetadata.METADATA_KEY_ALBUM) ?: album
+                    val curDur = latestMeta?.getLong(MediaMetadata.METADATA_KEY_DURATION)?.coerceAtLeast(0L) ?: durationMs
+                    val curPlaying = latestPlayback?.state == PlaybackState.STATE_PLAYING
+                    val curSpeed = latestPlayback?.playbackSpeed?.takeIf { it > 0f } ?: speed
+                    val curPos = if (latestPlayback != null) computeCurrentPosition(latestPlayback, curDur) else posMs
+                    val curTrackKey = "${latestController?.packageName ?: source}|$curTitle|$curArtist|$curAlbum"
+
+                    if (curTrackKey == trackKey) {
+                        val sent = VeloLinkHub.enqueueSend(
+                            VeloProtocol.encodeMedia(
+                                title = curTitle,
+                                artist = curArtist,
+                                album = curAlbum,
+                                positionMs = curPos,
+                                durationMs = curDur,
+                                isPlaying = curPlaying,
+                                speed = curSpeed,
+                                source = source,
+                                artBase64 = b64
+                            )
+                        )
+                        if (sent) {
+                            lastSentArtTrackKey = trackKey
+                        }
+                    }
+                }
+            } catch (_: Exception) {
+            } finally {
+                if (inFlightArtKey == fetchToken) {
+                    inFlightArtKey = null
+                }
+            }
+        }
+    }
+
+    private fun loadBitmapFromUri(uriString: String): Bitmap? {
+        return try {
+            val uri = Uri.parse(uriString)
+            val scheme = uri.scheme?.lowercase().orEmpty()
+            val stream: InputStream? = when (scheme) {
+                "http", "https" -> {
+                    val conn = (URL(uriString).openConnection() as? HttpURLConnection) ?: return null
+                    conn.connectTimeout = 4000
+                    conn.readTimeout = 4500
+                    conn.instanceFollowRedirects = true
+                    conn.connect()
+                    if (conn.responseCode in 200..299) conn.inputStream else null
+                }
+                "content" -> contentResolver.openInputStream(uri)
+                "file" -> uri.path?.let { File(it).takeIf(File::exists)?.inputStream() }
+                else -> null
+            }
+            stream?.use { input ->
+                val bytes = readBytesLimited(input, MAX_ART_DOWNLOAD_BYTES) ?: return null
+                val bounds = BitmapFactory.Options().apply { inJustDecodeBounds = true }
+                BitmapFactory.decodeByteArray(bytes, 0, bytes.size, bounds)
+                var sample = 1
+                val maxSide = maxOf(bounds.outWidth, bounds.outHeight)
+                while (maxSide / sample > VeloProtocol.ALBUM_ART_MAX_DIM_PX * 2) sample *= 2
+                BitmapFactory.decodeByteArray(
+                    bytes,
+                    0,
+                    bytes.size,
+                    BitmapFactory.Options().apply { inSampleSize = sample }
+                )
+            }
+        } catch (_: Exception) {
+            null
+        }
+    }
+
+    private fun readBytesLimited(input: InputStream, maxBytes: Int): ByteArray? {
+        val out = java.io.ByteArrayOutputStream()
+        val buffer = ByteArray(8192)
+        var total = 0
+        while (true) {
+            val read = input.read(buffer)
+            if (read == -1) break
+            total += read
+            if (total > maxBytes) return null
+            out.write(buffer, 0, read)
+        }
+        return out.toByteArray()
     }
 
     private fun computeCurrentPosition(state: PlaybackState?, durationMs: Long): Long {
@@ -276,11 +481,15 @@ class VeloNotificationListenerService : NotificationListenerService() {
                     true
                 }
                 "next" -> {
+                    clearArtCache()
                     controls.skipToNext()
+                    onTrackSkippedScheduleResync()
                     true
                 }
                 "prev" -> {
+                    clearArtCache()
                     controls.skipToPrevious()
+                    onTrackSkippedScheduleResync()
                     true
                 }
                 "rw10" -> {
@@ -355,6 +564,8 @@ class VeloNotificationListenerService : NotificationListenerService() {
     }
 
     companion object {
+        private const val MAX_ART_DOWNLOAD_BYTES = 5 * 1024 * 1024
+
         fun isPermissionGranted(context: Context): Boolean {
             return try {
                 val enabledPackages = NotificationManagerCompat.getEnabledListenerPackages(context)

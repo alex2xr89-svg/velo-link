@@ -3,6 +3,7 @@ package com.example.service
 import com.example.model.ConnectionStatus
 import com.example.model.DiscoveredStereo
 import com.example.model.LiveTelemetry
+import com.example.protocol.IncomingMessage
 import kotlinx.coroutines.flow.MutableSharedFlow
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.SharedFlow
@@ -37,11 +38,17 @@ object VeloLinkHub {
     private val _lastChatSummary = MutableStateFlow<String?>(null)
     val lastChatSummary: StateFlow<String?> = _lastChatSummary.asStateFlow()
 
+    private val _activeRoute = MutableStateFlow<IncomingMessage.Route?>(null)
+    val activeRoute: StateFlow<IncomingMessage.Route?> = _activeRoute.asStateFlow()
+
     @Volatile
     var activeMediaCommandHandler: ((String, Long) -> Boolean)? = null
 
     @Volatile
     var onConnectedMediaTrigger: (() -> Unit)? = null
+
+    @Volatile
+    var onTrackSkipTrigger: (() -> Unit)? = null
 
     private val _outboundLines = MutableSharedFlow<String>(extraBufferCapacity = 64)
     val outboundLines: SharedFlow<String> = _outboundLines.asSharedFlow()
@@ -85,6 +92,10 @@ object VeloLinkHub {
 
     fun setLastChatSummary(summary: String?) {
         _lastChatSummary.value = summary
+    }
+
+    fun setActiveRoute(route: IncomingMessage.Route?) {
+        _activeRoute.value = route
     }
 
     fun enqueueSend(line: String): Boolean {

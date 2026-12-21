@@ -75,6 +75,56 @@ jobs:
       - name: Make gradlew executable
         run: chmod +x gradlew
 
+      - name: Verify google-services.json
+        shell: bash
+        env:
+          GOOGLE_SERVICES_JSON: ${{ secrets.GOOGLE_SERVICES_JSON }}
+        run: |
+          if [ ! -s app/google-services.json ] && [ -n "$GOOGLE_SERVICES_JSON" ]; then
+            echo "Restoring app/google-services.json from GOOGLE_SERVICES_JSON secret"
+            if printf '%s' "$GOOGLE_SERVICES_JSON" | grep -q '{'; then
+              printf '%s' "$GOOGLE_SERVICES_JSON" > app/google-services.json
+            else
+              printf '%s' "$GOOGLE_SERVICES_JSON" | base64 --decode > app/google-services.json
+            fi
+          fi
+
+          if [ ! -s app/google-services.json ]; then
+            echo "::error::Missing app/google-services.json. Push app/google-services.json from AI Studio to GitHub, or add its content as the GOOGLE_SERVICES_JSON repository secret."
+            exit 1
+          fi
+
+          python3 - <<'PY'
+          import json, sys
+          with open("app/google-services.json", "r", encoding="utf-8") as f:
+              data = json.load(f)
+          pkg = "com.aistudio.velolink.rxkmtq"
+          matches = [
+              c for c in data.get("client", [])
+              if c.get("client_info", {}).get("android_client_info", {}).get("package_name") == pkg
+          ]
+          if not matches:
+              print(f"::error::app/google-services.json does not contain a client for {pkg}.")
+              sys.exit(1)
+          has_web = any(o.get("client_type") == 3 for o in matches[0].get("oauth_client", []))
+          if not has_web:
+              print(f"::error::Client {pkg} in app/google-services.json is missing a Web OAuth client (client_type: 3) required to generate default_web_client_id.")
+              sys.exit(1)
+          print(f"Verified app/google-services.json for {pkg}.")
+          PY
+
+      - name: Generate Google Services resources
+        run: ./gradlew :app:processDebugGoogleServices --rerun-tasks --no-build-cache --stacktrace
+
+      - name: Verify default_web_client_id was generated
+        shell: bash
+        run: |
+          VALUES_XML="app/build/generated/res/processDebugGoogleServices/values/values.xml"
+          if [ ! -f "$VALUES_XML" ] || ! grep -q 'name="default_web_client_id"' "$VALUES_XML"; then
+            echo "::error::default_web_client_id was not generated in $VALUES_XML. Check app/google-services.json."
+            exit 1
+          fi
+
       - name: Build Debug APK
         run: ./gradlew :app:assembleDebug --stacktrace
 

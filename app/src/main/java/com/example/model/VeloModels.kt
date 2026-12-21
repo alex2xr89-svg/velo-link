@@ -8,6 +8,8 @@ object VeloConstants {
     const val NSD_SERVICE_NAME = "VeloAuto"
     const val TCP_PORT = 47471
     const val RFCOMM_UUID = "a9c6d2e0-7c4b-4b88-9b7a-5e2b8f64c101"
+    const val CLOUD_PROJECT_ID = "gen-lang-client-0872075370"
+    const val CLOUD_DATABASE_ID = "ai-studio-android-velo-44568c59-7a2f-4b2a-be21-b9c79f0f522d"
     const val DEFAULT_AA_PACKAGE = "com.google.android.projection.gearhead"
     const val NOTIFICATION_CHANNEL_ID = "velo_link_service_channel"
     const val NOTIFICATION_ID = 4747
@@ -113,8 +115,12 @@ data class LinkConfig(
     val startOnBoot: Boolean = true,
     val nsdAutoDiscovery: Boolean = true,
     val manualWifiIp: String = "",
+    val manualWifiPort: Int = VeloConstants.TCP_PORT,
     val btDeviceName: String = "",
     val btDeviceAddress: String = "",
+    val btUuid: String = VeloConstants.RFCOMM_UUID,
+    val cloudPin: String = "",
+    val cloudDbId: String = VeloConstants.CLOUD_DATABASE_ID,
     val sendMedia: Boolean = true,
     val sendGps: Boolean = true,
     val sendBattery: Boolean = true,
@@ -185,8 +191,9 @@ data class StereoSettings(
 
 enum class TransportType(val label: String) {
     NONE("Sin enlace"),
-    TCP("Wi-Fi TCP"),
-    RFCOMM("Bluetooth RFCOMM")
+    TCP("Wi-Fi"),
+    RFCOMM("Bluetooth"),
+    CLOUD("Nube")
 }
 
 sealed interface ConnectionStatus {

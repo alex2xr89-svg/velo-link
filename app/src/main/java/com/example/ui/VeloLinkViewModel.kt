@@ -13,6 +13,8 @@ import android.os.PowerManager
 import androidx.core.content.ContextCompat
 import androidx.lifecycle.AndroidViewModel
 import androidx.lifecycle.viewModelScope
+import com.example.cloud.GoogleAuthHelper
+import com.example.cloud.VeloQrPayload
 import com.example.data.StereoPhotoRepository
 import com.example.data.StoredStereoPhoto
 import com.example.data.VeloPreferencesRepository
@@ -22,6 +24,10 @@ import com.example.model.LinkConfig
 import com.example.model.LiveTelemetry
 import com.example.model.PairedDeviceInfo
 import com.example.model.StereoSettings
+import com.google.firebase.Firebase
+import com.google.firebase.auth.FirebaseAuth
+import com.google.firebase.auth.FirebaseUser
+import com.google.firebase.auth.auth
 import com.example.protocol.IncomingMessage
 import com.example.protocol.VeloProtocol
 import com.example.routing.LatLon
@@ -89,6 +95,14 @@ class VeloLinkViewModel(application: Application) : AndroidViewModel(application
     val currentMediaSummary: StateFlow<String?> = VeloLinkHub.currentMediaSummary
     val lastChatSummary: StateFlow<String?> = VeloLinkHub.lastChatSummary
     val activeStereoRoute: StateFlow<IncomingMessage.Route?> = VeloLinkHub.activeRoute
+    val cloudSessionActive: StateFlow<Boolean> = VeloLinkHub.cloudSessionActive
+
+    private val _currentUser = MutableStateFlow<FirebaseUser?>(GoogleAuthHelper.currentUser())
+    val currentUser: StateFlow<FirebaseUser?> = _currentUser.asStateFlow()
+
+    private val authStateListener = FirebaseAuth.AuthStateListener { auth ->
+        _currentUser.value = auth.currentUser
+    }
 
     private val _permissions = MutableStateFlow(readPermissions())
     val permissions: StateFlow<PermissionsSnapshot> = _permissions.asStateFlow()
@@ -110,10 +124,22 @@ class VeloLinkViewModel(application: Application) : AndroidViewModel(application
     private var routeSentResetJob: Job? = null
 
     init {
+        try {
+            Firebase.auth.addAuthStateListener(authStateListener)
+        } catch (_: Exception) {
+        }
         refreshSystemState()
         viewModelScope.launch {
             _stereoPhotos.value = photoRepository.loadPhotos()
         }
+    }
+
+    override fun onCleared() {
+        try {
+            Firebase.auth.removeAuthStateListener(authStateListener)
+        } catch (_: Exception) {
+        }
+        super.onCleared()
     }
 
     fun refreshSystemState() {
@@ -261,6 +287,98 @@ class VeloLinkViewModel(application: Application) : AndroidViewModel(application
                 }
             }
         }
+    }
+
+    fun linkWithCloudPin(pinRaw: String) {
+        val pin = pinRaw.filter { it.isDigit() }.take(6)
+        if (!VeloQrPayload.isValidPin(pin)) {
+            VeloLinkHub.setFeedback("Ingresa un PIN válido de 6 dígitos")
+            return
+        }
+        viewModelScope.launch {
+            repository.setCloudPin(pin)
+            if (_currentUser.value == null) {
+                VeloLinkHub.setFeedback("PIN $pin guardado. Inicia sesión con Google para enlazar en la nube.")
+                return@launch
+            }
+            if (!serviceRunning.value) {
+                repository.setServiceEnabled(true)
+            }
+            VeloLinkService.start(
+                context = appContext,
+                action = VeloLinkService.ACTION_JOIN_CLOUD,
+                cloudPin = pin,
+                cloudDbId = linkConfig.value.cloudDbId
+            )
+            VeloLinkHub.setFeedback("Enlazando en la nube con PIN $pin…")
+        }
+    }
+
+    fun applyScannedQrPayload(payload: VeloQrPayload) {
+        viewModelScope.launch {
+            repository.applyQrPairingConfig(
+                pin = payload.pin,
+                ip = payload.ip,
+                port = payload.port,
+                btName = payload.btName,
+                btAddr = payload.btAddr,
+                btUuid = payload.uuid,
+                dbId = payload.db
+            )
+            if (!serviceRunning.value) {
+                repository.setServiceEnabled(true)
+            }
+            val summaryParts = buildList {
+                if (payload.hasWifi) add("Wi-Fi ${payload.ip}")
+                if (payload.hasBluetooth) add("BT ${payload.btName ?: payload.btAddr}")
+                if (payload.hasValidPin) add("PIN ${payload.pin}")
+            }
+            val hasLocal = payload.hasWifi || payload.hasBluetooth
+            if (hasLocal) {
+                VeloLinkService.start(appContext, VeloLinkService.ACTION_RECONNECT)
+            } else if (payload.hasValidPin && _currentUser.value != null) {
+                VeloLinkService.start(
+                    context = appContext,
+                    action = VeloLinkService.ACTION_JOIN_CLOUD,
+                    cloudPin = payload.pin,
+                    cloudDbId = payload.db ?: linkConfig.value.cloudDbId
+                )
+            }
+            VeloLinkHub.setFeedback("QR cargado: ${summaryParts.joinToString(" · ")}")
+        }
+    }
+
+    fun onGoogleSignedIn(user: FirebaseUser) {
+        _currentUser.value = user
+        viewModelScope.launch {
+            val cfg = repository.linkConfigFlow.first()
+            if (VeloQrPayload.isValidPin(cfg.cloudPin)) {
+                if (!serviceRunning.value) {
+                    repository.setServiceEnabled(true)
+                }
+                VeloLinkService.start(
+                    context = appContext,
+                    action = VeloLinkService.ACTION_JOIN_CLOUD,
+                    cloudPin = cfg.cloudPin,
+                    cloudDbId = cfg.cloudDbId
+                )
+                VeloLinkHub.setFeedback("Sesión iniciada · uniendo al PIN ${cfg.cloudPin}")
+            } else {
+                VeloLinkHub.setFeedback("Sesión iniciada como ${user.email ?: "Google"}")
+            }
+        }
+    }
+
+    fun onBeforeGoogleSignOut() {
+        if (serviceRunning.value || cloudSessionActive.value) {
+            VeloLinkService.start(appContext, VeloLinkService.ACTION_LEAVE_CLOUD)
+        }
+    }
+
+    fun onGoogleSignedOut() {
+        _currentUser.value = null
+        VeloLinkHub.setCloudSessionActive(false)
+        VeloLinkHub.setFeedback("Sesión de Google cerrada")
     }
 
     fun setSendMedia(enabled: Boolean) {

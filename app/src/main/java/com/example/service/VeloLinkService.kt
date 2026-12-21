@@ -28,6 +28,11 @@ import androidx.core.app.ServiceCompat
 import androidx.core.content.ContextCompat
 import com.example.MainActivity
 import com.example.R
+import com.example.cloud.CloudCommand
+import com.example.cloud.CloudLinkRepository
+import com.example.cloud.CloudPayloadBuilder
+import com.example.cloud.GoogleAuthHelper
+import com.example.cloud.VeloQrPayload
 import com.example.data.VeloPreferencesRepository
 import com.example.model.ConnectionStatus
 import com.example.model.LinkConfig
@@ -43,20 +48,48 @@ import kotlinx.coroutines.cancel
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.collectLatest
 import kotlinx.coroutines.flow.first
-import kotlinx.coroutines.isActive
 import kotlinx.coroutines.launch
+import org.json.JSONObject
 
 class VeloLinkService : Service() {
 
     private val serviceScope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
     private lateinit var repository: VeloPreferencesRepository
+    private lateinit var cloudRepository: CloudLinkRepository
     private lateinit var transport: VeloTransportManager
     private var locationManager: LocationManager? = null
     private var audioManager: AudioManager? = null
 
     private var connectionLoopJob: Job? = null
+    private var cloudCommandJob: Job? = null
     private var currentConfig = LinkConfig()
+
     private var lastBatterySentMs = 0L
+    private var lastCloudBatterySentMs = 0L
+    private var lastCloudBatteryPct: Int? = null
+    private var lastCloudBatteryCharging: Boolean? = null
+    private var lastCloudGpsSentMs = 0L
+    private var lastCloudMediaSentMs = 0L
+    private var lastCloudMediaTrackKey: String? = null
+    private var lastCloudMediaPlaying: Boolean? = null
+    private var lastCloudMediaHadArt: Boolean = false
+    private var cloudSettingSeq: Long = 0L
+
+    @Volatile
+    private var activeCloudPin: String? = null
+
+    @Volatile
+    private var activeCloudDbId: String? = null
+
+    @Volatile
+    private var lastProcessedCommandSeq: Long = -1L
+
+    @Volatile
+    private var cloudInitialSnapshotSeen: Boolean = false
+
+    @Volatile
+    private var userManuallyDisconnected: Boolean = false
+
     private var batteryReceiverRegistered = false
     private var locationUpdatesActive = false
 
@@ -86,10 +119,25 @@ class VeloLinkService : Service() {
                     batteryTempC = tempC
                 )
             }
-            if (currentConfig.sendBattery && transport.isConnected && now - lastBatterySentMs > 4000L) {
-                lastBatterySentMs = now
-                serviceScope.launch {
-                    transport.sendLine(VeloProtocol.encodeBattery(pct, isCharging, src, tempC, now))
+            if (!currentConfig.sendBattery) return
+
+            if (transport.isConnected) {
+                if (now - lastBatterySentMs > 4000L) {
+                    lastBatterySentMs = now
+                    serviceScope.launch {
+                        transport.sendLine(VeloProtocol.encodeBattery(pct, isCharging, src, tempC, now))
+                    }
+                }
+            } else if (isCloudFallbackActive()) {
+                val changed = pct != lastCloudBatteryPct || isCharging != lastCloudBatteryCharging
+                if (changed || now - lastCloudBatterySentMs >= CLOUD_BATTERY_THROTTLE_MS) {
+                    lastCloudBatterySentMs = now
+                    lastCloudBatteryPct = pct
+                    lastCloudBatteryCharging = isCharging
+                    publishCloudField(
+                        "battery",
+                        CloudPayloadBuilder.buildBatteryMap(pct, isCharging, src, tempC, now)
+                    )
                 }
             }
         }
@@ -108,7 +156,9 @@ class VeloLinkService : Service() {
                     lastAccuracyM = accM
                 )
             }
-            if (currentConfig.sendGps && transport.isConnected) {
+            if (!currentConfig.sendGps) return
+
+            if (transport.isConnected) {
                 serviceScope.launch {
                     transport.sendLine(
                         VeloProtocol.encodeGps(
@@ -120,6 +170,18 @@ class VeloLinkService : Service() {
                         )
                     )
                 }
+            } else if (isCloudFallbackActive() && ts - lastCloudGpsSentMs >= CLOUD_GPS_THROTTLE_MS) {
+                lastCloudGpsSentMs = ts
+                publishCloudField(
+                    "gps",
+                    CloudPayloadBuilder.buildGpsMap(
+                        latitude = location.latitude,
+                        longitude = location.longitude,
+                        speedKmh = speedKmh,
+                        accuracyMeters = accM,
+                        timestampMs = ts
+                    )
+                )
             }
         }
 
@@ -130,6 +192,7 @@ class VeloLinkService : Service() {
     override fun onCreate() {
         super.onCreate()
         repository = VeloPreferencesRepository(applicationContext)
+        cloudRepository = CloudLinkRepository(applicationContext)
         locationManager = getSystemService(Context.LOCATION_SERVICE) as? LocationManager
         audioManager = getSystemService(Context.AUDIO_SERVICE) as? AudioManager
         createNotificationChannel()
@@ -138,13 +201,13 @@ class VeloLinkService : Service() {
             context = applicationContext,
             scope = serviceScope,
             onConnected = { transportType, target ->
-                handleConnected(transportType, target)
+                handleLocalConnected(transportType, target)
             },
             onLineReceived = { line ->
                 handleIncomingLine(line)
             },
             onDisconnected = { reason ->
-                handleDisconnected(reason, userInitiated = false)
+                handleLocalDisconnected(reason, userInitiated = false)
             }
         )
 
@@ -158,12 +221,22 @@ class VeloLinkService : Service() {
                 serviceScope.launch {
                     repository.setServiceEnabled(false)
                 }
-                handleDisconnected(null, userInitiated = true)
+                handleLocalDisconnected(null, userInitiated = true)
                 stopSelf()
                 return START_NOT_STICKY
             }
             ACTION_DISCONNECT -> {
-                handleDisconnected("Desconectado manualmente", userInitiated = true)
+                handleLocalDisconnected("Desconectado manualmente", userInitiated = true)
+                return START_STICKY
+            }
+            ACTION_LEAVE_CLOUD -> {
+                serviceScope.launch {
+                    leaveCloudSession()
+                    if (!transport.isConnected) {
+                        VeloLinkHub.setConnectionStatus(ConnectionStatus.Disconnected)
+                        updateNotification("Desconectado · toca Enlazar para conectar")
+                    }
+                }
                 return START_STICKY
             }
         }
@@ -178,15 +251,34 @@ class VeloLinkService : Service() {
 
         when (intent?.action) {
             ACTION_RECONNECT -> {
+                userManuallyDisconnected = false
                 transport.stopNsdDiscovery()
                 transport.closeActiveSocket(intentional = true)
                 startSingleConnectAttempt(allowNsdIfMissing = true)
             }
+            ACTION_JOIN_CLOUD -> {
+                userManuallyDisconnected = false
+                val pinOverride = intent.getStringExtra(EXTRA_CLOUD_PIN)
+                val dbOverride = intent.getStringExtra(EXTRA_CLOUD_DB_ID)
+                serviceScope.launch {
+                    startLocationUpdatesIfPermitted()
+                    val cfg = repository.linkConfigFlow.first()
+                    currentConfig = cfg
+                    val pin = pinOverride?.takeIf { VeloQrPayload.isValidPin(it) } ?: cfg.cloudPin
+                    val dbId = dbOverride?.takeIf { it.isNotBlank() } ?: cfg.cloudDbId
+                    if (VeloQrPayload.isValidPin(pin)) {
+                        joinCloudSession(pin, dbId, updateUiAsCloud = !transport.isConnected)
+                    } else {
+                        VeloLinkHub.setFeedback("Ingresa un PIN válido de 6 dígitos")
+                    }
+                }
+            }
             ACTION_SCAN_NSD -> {
+                userManuallyDisconnected = false
                 startTimedNsdScan()
             }
             else -> {
-                // Only run a single connect attempt if explicitly started while disconnected
+                userManuallyDisconnected = false
                 if (!transport.isConnected && connectionLoopJob?.isActive != true) {
                     startSingleConnectAttempt(allowNsdIfMissing = true)
                 }
@@ -200,17 +292,26 @@ class VeloLinkService : Service() {
 
     override fun onDestroy() {
         connectionLoopJob?.cancel()
+        cloudCommandJob?.cancel()
         stopLocationUpdates()
         unregisterBatteryReceiver()
         transport.release()
+        VeloLinkHub.setCloudSessionActive(false)
         VeloLinkHub.setServiceRunning(false)
         VeloLinkHub.setConnectionStatus(ConnectionStatus.Disconnected)
         serviceScope.cancel()
         super.onDestroy()
     }
 
+    private fun isCloudFallbackActive(): Boolean {
+        return activeCloudPin != null &&
+            VeloLinkHub.cloudSessionActive.value &&
+            GoogleAuthHelper.currentUser() != null &&
+            !transport.isConnected
+    }
+
     private fun startForegroundSafe(): Boolean {
-        val notification = buildNotification("Buscando estéreo VeloAuto…")
+        val notification = buildNotification("Enlace listo · Velo Link")
         return try {
             val fgsType = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
                 var type = ServiceInfo.FOREGROUND_SERVICE_TYPE_DATA_SYNC
@@ -276,25 +377,294 @@ class VeloLinkService : Service() {
 
         serviceScope.launch {
             VeloLinkHub.outboundLines.collect { line ->
-                val sent = transport.sendLine(line)
-                if (!sent) {
-                    VeloLinkHub.setFeedback("Sin enlace activo: cambio guardado en teléfono")
+                val sentLocally = transport.sendLine(line)
+                if (!sentLocally && isCloudFallbackActive()) {
+                    routeLineToCloud(line)
                 }
             }
         }
     }
 
-    private fun handleDisconnected(reason: String?, userInitiated: Boolean) {
+    private fun routeLineToCloud(line: String) {
+        val trimmed = line.trim()
+        if (trimmed.isEmpty()) return
+        try {
+            val json = JSONObject(trimmed)
+            val now = System.currentTimeMillis()
+            when (json.optString("t")) {
+                "media" -> {
+                    val title = json.optString("title", "")
+                    val artist = json.optString("artist", "")
+                    val album = json.optString("album", "")
+                    val posMs = json.optLong("pos", 0L)
+                    val durMs = json.optLong("dur", 0L)
+                    val playing = json.optBoolean("play", false)
+                    val speed = json.optDouble("spd", 1.0).toFloat()
+                    val source = json.optString("src", "")
+                    val art = json.optString("art", "").takeIf { it.isNotEmpty() }
+
+                    val trackKey = "$source|$title|$artist|$album"
+                    val trackChanged = trackKey != lastCloudMediaTrackKey
+                    val playChanged = playing != lastCloudMediaPlaying
+                    val newArtArrived = art != null && !lastCloudMediaHadArt
+                    val throttledOut = now - lastCloudMediaSentMs >= CLOUD_MEDIA_THROTTLE_MS
+
+                    if (trackChanged || playChanged || newArtArrived || throttledOut) {
+                        lastCloudMediaSentMs = now
+                        lastCloudMediaTrackKey = trackKey
+                        lastCloudMediaPlaying = playing
+                        lastCloudMediaHadArt = art != null
+                        publishCloudField(
+                            "media",
+                            CloudPayloadBuilder.buildMediaMap(
+                                title = title,
+                                artist = artist,
+                                album = album,
+                                positionMs = posMs,
+                                durationMs = durMs,
+                                playing = playing,
+                                speed = speed,
+                                sourceApp = source,
+                                artBase64 = art,
+                                timestampMs = now
+                            )
+                        )
+                    }
+                }
+                "gps" -> {
+                    if (now - lastCloudGpsSentMs >= CLOUD_GPS_THROTTLE_MS) {
+                        lastCloudGpsSentMs = now
+                        publishCloudField(
+                            "gps",
+                            CloudPayloadBuilder.buildGpsMap(
+                                latitude = json.optDouble("lat", 0.0),
+                                longitude = json.optDouble("lon", 0.0),
+                                speedKmh = json.optDouble("spd", 0.0).toFloat(),
+                                accuracyMeters = json.optInt("acc", 15),
+                                timestampMs = json.optLong("ts", now)
+                            )
+                        )
+                    }
+                }
+                "bat" -> {
+                    val pct = json.optInt("pct", 0)
+                    val charging = json.optBoolean("chg", false)
+                    val changed = pct != lastCloudBatteryPct || charging != lastCloudBatteryCharging
+                    if (changed || now - lastCloudBatterySentMs >= CLOUD_BATTERY_THROTTLE_MS) {
+                        lastCloudBatterySentMs = now
+                        lastCloudBatteryPct = pct
+                        lastCloudBatteryCharging = charging
+                        publishCloudField(
+                            "battery",
+                            CloudPayloadBuilder.buildBatteryMap(
+                                percent = pct,
+                                charging = charging,
+                                pluggedSource = json.optString("src", "none"),
+                                temperatureC = json.optDouble("tmp", 0.0).toFloat(),
+                                timestampMs = json.optLong("ts", now)
+                            )
+                        )
+                    }
+                }
+                "chat" -> {
+                    publishCloudField(
+                        "chat",
+                        CloudPayloadBuilder.buildChatMap(
+                            id = json.optString("id", "chat_$now"),
+                            app = json.optString("app", ""),
+                            sender = json.optString("sender", ""),
+                            message = json.optString("msg", ""),
+                            timestampMs = json.optLong("ts", now)
+                        )
+                    )
+                }
+                "route" -> {
+                    val olat = if (json.has("olat") && !json.isNull("olat")) json.optDouble("olat") else null
+                    val olon = if (json.has("olon") && !json.isNull("olon")) json.optDouble("olon") else null
+                    val oname = json.optString("oname", "").takeIf { it.isNotBlank() }
+                    publishCloudField(
+                        "route",
+                        CloudPayloadBuilder.buildRouteMap(
+                            destinationName = json.optString("name", ""),
+                            destLat = json.optDouble("dlat", 0.0),
+                            destLon = json.optDouble("dlon", 0.0),
+                            originLat = olat,
+                            originLon = olon,
+                            originName = oname,
+                            distanceMeters = json.optDouble("dist", 0.0),
+                            durationSeconds = json.optDouble("dur", 0.0),
+                            routeIndex = json.optInt("idx", 0),
+                            label = json.optString("lbl", ""),
+                            polyline = json.optString("poly", ""),
+                            clear = json.optBoolean("clr", false),
+                            timestampMs = now
+                        )
+                    )
+                }
+                "cfg" -> {
+                    val key = json.optString("k", "")
+                    val value = json.optString("v", "")
+                    if (key.isNotBlank()) {
+                        cloudSettingSeq += 1L
+                        publishCloudField(
+                            "setting",
+                            CloudPayloadBuilder.buildSettingMap(
+                                seq = cloudSettingSeq,
+                                key = key,
+                                value = value,
+                                timestampMs = now
+                            )
+                        )
+                    }
+                }
+            }
+        } catch (_: Exception) {
+        }
+    }
+
+    private fun publishCloudField(fieldName: String, fieldMap: Map<String, Any>) {
+        val pin = activeCloudPin ?: return
+        val dbId = activeCloudDbId
+        if (!VeloQrPayload.isValidPin(pin) || GoogleAuthHelper.currentUser() == null) return
+        serviceScope.launch {
+            val result = cloudRepository.publishMapField(pin, dbId, fieldName, fieldMap)
+            if (result.isSuccess) {
+                VeloLinkHub.updateTelemetry {
+                    it.copy(
+                        packetsSent = it.packetsSent + 1,
+                        lastSyncTimeMs = System.currentTimeMillis()
+                    )
+                }
+            }
+        }
+    }
+
+    private suspend fun joinCloudSession(pin: String, dbId: String?, updateUiAsCloud: Boolean) {
+        if (GoogleAuthHelper.currentUser() == null) {
+            VeloLinkHub.setFeedback("Inicia sesión con Google para enlazar por PIN en la nube")
+            return
+        }
+        if (!VeloQrPayload.isValidPin(pin)) {
+            VeloLinkHub.setFeedback("El PIN debe tener exactamente 6 dígitos")
+            return
+        }
+        val normalizedDb = dbId?.takeIf { it.isNotBlank() } ?: VeloConstants.CLOUD_DATABASE_ID
+        val isNewPin = activeCloudPin != pin || activeCloudDbId != normalizedDb
+        if (isNewPin) {
+            lastProcessedCommandSeq = -1L
+            cloudInitialSnapshotSeen = false
+            lastCloudMediaTrackKey = null
+            lastCloudMediaSentMs = 0L
+            lastCloudGpsSentMs = 0L
+            lastCloudBatterySentMs = 0L
+        }
+
+        val joinResult = cloudRepository.joinSession(pin, normalizedDb)
+        if (joinResult.isSuccess) {
+            activeCloudPin = pin
+            activeCloudDbId = normalizedDb
+            VeloLinkHub.setCloudSessionActive(true)
+            startCloudCommandListener(pin, normalizedDb)
+
+            if (updateUiAsCloud && !transport.isConnected) {
+                VeloLinkHub.setConnectionStatus(ConnectionStatus.Connected("PIN $pin", TransportType.CLOUD))
+                updateNotification("Conectado por Nube · PIN $pin")
+                VeloLinkHub.setFeedback("Enlazado en la nube · PIN $pin")
+                if (currentConfig.sendMedia) {
+                    VeloLinkHub.onConnectedMediaTrigger?.invoke()
+                }
+                if (currentConfig.sendBattery) {
+                    val t = VeloLinkHub.telemetry.value
+                    t.batteryPct?.let { pct ->
+                        lastCloudBatteryPct = pct
+                        lastCloudBatteryCharging = t.isCharging
+                        lastCloudBatterySentMs = System.currentTimeMillis()
+                        publishCloudField(
+                            "battery",
+                            CloudPayloadBuilder.buildBatteryMap(
+                                pct, t.isCharging, t.chargeSource, t.batteryTempC, lastCloudBatterySentMs
+                            )
+                        )
+                    }
+                }
+            }
+        } else {
+            val errMsg = joinResult.exceptionOrNull()?.localizedMessage ?: "No se pudo unir al PIN $pin"
+            VeloLinkHub.setFeedback("Error nube: $errMsg")
+            if (updateUiAsCloud && !transport.isConnected) {
+                VeloLinkHub.setConnectionStatus(ConnectionStatus.Error("Nube no disponible"))
+                updateNotification("Desconectado · verifica el PIN y tu sesión Google")
+            }
+        }
+    }
+
+    private suspend fun leaveCloudSession() {
+        cloudCommandJob?.cancel()
+        cloudCommandJob = null
+        val pin = activeCloudPin
+        val dbId = activeCloudDbId
+        activeCloudPin = null
+        activeCloudDbId = null
+        VeloLinkHub.setCloudSessionActive(false)
+        if (!pin.isNullOrBlank()) {
+            cloudRepository.leaveSession(pin, dbId)
+        }
+    }
+
+    private fun startCloudCommandListener(pin: String, dbId: String?) {
+        cloudCommandJob?.cancel()
+        cloudCommandJob = serviceScope.launch {
+            try {
+                cloudRepository.observeCommands(pin, dbId).collect { cmd ->
+                    handleCloudCommand(cmd)
+                }
+            } catch (_: Exception) {
+                if (activeCloudPin == pin) {
+                    VeloLinkHub.setCloudSessionActive(false)
+                }
+            }
+        }
+    }
+
+    private fun handleCloudCommand(cmd: CloudCommand) {
+        if (!cloudInitialSnapshotSeen) {
+            cloudInitialSnapshotSeen = true
+            lastProcessedCommandSeq = maxOf(lastProcessedCommandSeq, cmd.seq)
+            return
+        }
+        if (cmd.seq <= lastProcessedCommandSeq) return
+        lastProcessedCommandSeq = cmd.seq
+        executeStereoCommand(cmd.action, cmd.valueMs)
+    }
+
+    private fun handleLocalDisconnected(reason: String?, userInitiated: Boolean) {
         connectionLoopJob?.cancel()
         connectionLoopJob = null
         transport.stopNsdDiscovery()
+
         if (userInitiated) {
+            userManuallyDisconnected = true
             transport.closeActiveSocket(intentional = true)
+            serviceScope.launch { leaveCloudSession() }
             VeloLinkHub.setConnectionStatus(ConnectionStatus.Disconnected)
             updateNotification("Desconectado · toca Enlazar para conectar")
             VeloLinkHub.setFeedback("Desconectado del estéreo")
+            return
+        }
+
+        // Local link dropped unexpectedly: automatically fall back to Cloud PIN if signed in
+        val cfg = currentConfig
+        if (!userManuallyDisconnected &&
+            VeloQrPayload.isValidPin(cfg.cloudPin) &&
+            GoogleAuthHelper.currentUser() != null
+        ) {
+            serviceScope.launch {
+                joinCloudSession(cfg.cloudPin, cfg.cloudDbId, updateUiAsCloud = true)
+            }
+            if (!reason.isNullOrBlank()) {
+                VeloLinkHub.setFeedback("$reason · usando respaldo en la Nube")
+            }
         } else {
-            // Stay disconnected without retrying or launching NSD chooser until user assigns/links again
             VeloLinkHub.setConnectionStatus(ConnectionStatus.Disconnected)
             updateNotification("Desconectado · toca Enlazar para reconectar")
             if (!reason.isNullOrBlank()) {
@@ -314,23 +684,43 @@ class VeloLinkService : Service() {
             val discovered = VeloLinkHub.discoveredStereos.value.firstOrNull()
             val connectedTcp = when {
                 cfg.manualWifiIp.isNotBlank() ->
-                    transport.connectTcp(cfg.manualWifiIp, VeloConstants.TCP_PORT)
+                    transport.connectTcp(cfg.manualWifiIp, cfg.manualWifiPort)
                 discovered != null ->
                     transport.connectTcp(discovered.host, discovered.port)
                 else -> false
             }
-            if (connectedTcp) return@launch
+            if (connectedTcp) {
+                // Keep cloud command listener warm if PIN is configured and signed in
+                if (VeloQrPayload.isValidPin(cfg.cloudPin) && GoogleAuthHelper.currentUser() != null) {
+                    joinCloudSession(cfg.cloudPin, cfg.cloudDbId, updateUiAsCloud = false)
+                }
+                return@launch
+            }
 
             if (cfg.btDeviceAddress.isNotBlank()) {
-                val connectedBt = transport.connectRfcomm(cfg.btDeviceAddress, cfg.btDeviceName)
-                if (connectedBt) return@launch
+                val connectedBt = transport.connectRfcomm(
+                    cfg.btDeviceAddress,
+                    cfg.btDeviceName,
+                    cfg.btUuid
+                )
+                if (connectedBt) {
+                    if (VeloQrPayload.isValidPin(cfg.cloudPin) && GoogleAuthHelper.currentUser() != null) {
+                        joinCloudSession(cfg.cloudPin, cfg.cloudDbId, updateUiAsCloud = false)
+                    }
+                    return@launch
+                }
+            }
+
+            if (VeloQrPayload.isValidPin(cfg.cloudPin) && GoogleAuthHelper.currentUser() != null) {
+                joinCloudSession(cfg.cloudPin, cfg.cloudDbId, updateUiAsCloud = true)
+                return@launch
             }
 
             if (allowNsdIfMissing && cfg.nsdAutoDiscovery && !transport.isConnected) {
                 startTimedNsdScan()
             } else if (!transport.isConnected) {
                 VeloLinkHub.setConnectionStatus(ConnectionStatus.Disconnected)
-                updateNotification("Sin conexión · asigna IP, BT o pulsa Buscar")
+                updateNotification("Sin conexión · asigna IP, BT o PIN en la nube")
             }
         }
     }
@@ -357,19 +747,23 @@ class VeloLinkService : Service() {
             if (transport.isDiscoveringNsd) {
                 transport.stopNsdDiscovery()
                 if (!transport.isConnected) {
-                    VeloLinkHub.setConnectionStatus(ConnectionStatus.Disconnected)
-                    updateNotification("Búsqueda finalizada · sin estéreo detectado")
-                    VeloLinkHub.setFeedback("No se detectó VeloAuto en la red")
+                    if (VeloQrPayload.isValidPin(cfg.cloudPin) && GoogleAuthHelper.currentUser() != null) {
+                        joinCloudSession(cfg.cloudPin, cfg.cloudDbId, updateUiAsCloud = true)
+                    } else {
+                        VeloLinkHub.setConnectionStatus(ConnectionStatus.Disconnected)
+                        updateNotification("Búsqueda finalizada · sin estéreo detectado")
+                        VeloLinkHub.setFeedback("No se detectó VeloAuto en la red")
+                    }
                 }
             }
         }
     }
 
-    private fun handleConnected(transportType: TransportType, target: String) {
+    private fun handleLocalConnected(transportType: TransportType, target: String) {
+        userManuallyDisconnected = false
         updateNotification("Conectado por ${transportType.label} · $target")
-        VeloLinkHub.setFeedback("Conectado a $target")
+        VeloLinkHub.setFeedback("Conectado por ${transportType.label} · $target")
         serviceScope.launch {
-            // Request current stereo config immediately upon connecting
             transport.sendLine(VeloProtocol.encodeCommand("get_cfg", 0L))
             if (currentConfig.sendMedia) {
                 VeloLinkHub.onConnectedMediaTrigger?.invoke()
@@ -381,6 +775,10 @@ class VeloLinkService : Service() {
                         VeloProtocol.encodeBattery(pct, t.isCharging, t.chargeSource, t.batteryTempC, System.currentTimeMillis())
                     )
                 }
+            }
+            val cfg = currentConfig
+            if (VeloQrPayload.isValidPin(cfg.cloudPin) && GoogleAuthHelper.currentUser() != null && activeCloudPin == null) {
+                joinCloudSession(cfg.cloudPin, cfg.cloudDbId, updateUiAsCloud = false)
             }
         }
     }
@@ -396,21 +794,7 @@ class VeloLinkService : Service() {
                 }
             }
             is IncomingMessage.Command -> {
-                VeloLinkHub.updateTelemetry { it.copy(lastCommand = msg.act) }
-                if (msg.act == VeloProtocol.ACTION_CLEAR_ROUTE) {
-                    VeloLinkHub.setActiveRoute(null)
-                    VeloLinkHub.setFeedback("Ruta eliminada desde el estéreo")
-                } else if (currentConfig.sendMedia) {
-                    val isSkip = msg.act == "next" || msg.act == "prev"
-                    val handledBySession =
-                        VeloLinkHub.activeMediaCommandHandler?.invoke(msg.act, msg.value) == true
-                    if (!handledBySession) {
-                        dispatchMediaCommand(msg.act)
-                        if (isSkip) {
-                            VeloLinkHub.onTrackSkipTrigger?.invoke()
-                        }
-                    }
-                }
+                executeStereoCommand(msg.act, msg.value)
             }
             is IncomingMessage.Route -> {
                 if (msg.clr) {
@@ -427,13 +811,46 @@ class VeloLinkService : Service() {
         }
     }
 
+    private fun executeStereoCommand(action: String, value: Long) {
+        VeloLinkHub.updateTelemetry { it.copy(lastCommand = action) }
+        when (action) {
+            VeloProtocol.ACTION_CLEAR_ROUTE -> {
+                VeloLinkHub.setActiveRoute(null)
+                VeloLinkHub.setFeedback("Ruta eliminada desde el estéreo")
+            }
+            VeloProtocol.ACTION_CLEAR_PHOTOS -> {
+                VeloLinkHub.setFeedback("Comando clear_photos recibido del estéreo")
+            }
+            "reset_cards" -> {
+                VeloLinkHub.setFeedback("Comando reset_cards recibido del estéreo")
+            }
+            "get_cfg", "get_config" -> {
+                if (currentConfig.sendMedia) VeloLinkHub.onConnectedMediaTrigger?.invoke()
+                VeloLinkHub.setFeedback("Estéreo solicitó configuración actual")
+            }
+            else -> {
+                if (currentConfig.sendMedia) {
+                    val isSkip = action == "next" || action == "prev"
+                    val handledBySession =
+                        VeloLinkHub.activeMediaCommandHandler?.invoke(action, value) == true
+                    if (!handledBySession) {
+                        dispatchMediaCommand(action)
+                        if (isSkip) {
+                            VeloLinkHub.onTrackSkipTrigger?.invoke()
+                        }
+                    }
+                }
+            }
+        }
+    }
+
     private fun dispatchMediaCommand(action: String) {
         val keyCode = when (action) {
             "play_pause" -> KeyEvent.KEYCODE_MEDIA_PLAY_PAUSE
             "next" -> KeyEvent.KEYCODE_MEDIA_NEXT
             "prev" -> KeyEvent.KEYCODE_MEDIA_PREVIOUS
-            "rw10" -> KeyEvent.KEYCODE_MEDIA_REWIND
-            "fw10" -> KeyEvent.KEYCODE_MEDIA_FAST_FORWARD
+            "rw10", "rewind_10" -> KeyEvent.KEYCODE_MEDIA_REWIND
+            "fw10", "forward_10" -> KeyEvent.KEYCODE_MEDIA_FAST_FORWARD
             else -> return
         }
         val am = audioManager ?: return
@@ -547,10 +964,26 @@ class VeloLinkService : Service() {
         const val ACTION_RECONNECT = "com.example.action.VELO_RECONNECT"
         const val ACTION_DISCONNECT = "com.example.action.VELO_DISCONNECT"
         const val ACTION_SCAN_NSD = "com.example.action.VELO_SCAN_NSD"
+        const val ACTION_JOIN_CLOUD = "com.example.action.VELO_JOIN_CLOUD"
+        const val ACTION_LEAVE_CLOUD = "com.example.action.VELO_LEAVE_CLOUD"
 
-        fun start(context: Context, action: String = ACTION_START) {
+        const val EXTRA_CLOUD_PIN = "extra_cloud_pin"
+        const val EXTRA_CLOUD_DB_ID = "extra_cloud_db_id"
+
+        private const val CLOUD_MEDIA_THROTTLE_MS = 5_000L
+        private const val CLOUD_GPS_THROTTLE_MS = 2_500L
+        private const val CLOUD_BATTERY_THROTTLE_MS = 30_000L
+
+        fun start(
+            context: Context,
+            action: String = ACTION_START,
+            cloudPin: String? = null,
+            cloudDbId: String? = null
+        ) {
             val intent = Intent(context, VeloLinkService::class.java).apply {
                 this.action = action
+                if (!cloudPin.isNullOrBlank()) putExtra(EXTRA_CLOUD_PIN, cloudPin)
+                if (!cloudDbId.isNullOrBlank()) putExtra(EXTRA_CLOUD_DB_ID, cloudDbId)
             }
             try {
                 ContextCompat.startForegroundService(context, intent)

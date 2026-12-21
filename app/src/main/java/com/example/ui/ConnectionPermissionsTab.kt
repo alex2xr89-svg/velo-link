@@ -100,10 +100,12 @@ fun ConnectionPermissionsTab(
     val telemetry by viewModel.telemetry.collectAsStateWithLifecycle()
     val currentMediaSummary by viewModel.currentMediaSummary.collectAsStateWithLifecycle()
     val lastChatSummary by viewModel.lastChatSummary.collectAsStateWithLifecycle()
+    val currentUser by viewModel.currentUser.collectAsStateWithLifecycle()
+    val cloudSessionActive by viewModel.cloudSessionActive.collectAsStateWithLifecycle()
 
     var wifiIpInput by remember { mutableStateOf(linkConfig.manualWifiIp) }
     LaunchedEffect(linkConfig.manualWifiIp) {
-        if (wifiIpInput.isEmpty() && linkConfig.manualWifiIp.isNotEmpty()) {
+        if (linkConfig.manualWifiIp.isNotEmpty()) {
             wifiIpInput = linkConfig.manualWifiIp
         }
     }
@@ -247,7 +249,26 @@ fun ConnectionPermissionsTab(
             }
         }
 
-        // Section 2: NSD / Wi-Fi TCP / Bluetooth RFCOMM
+        // Section 2: QR Scanner & Cloud PIN Backup (Google Sign-In optional, only for cloud)
+        item {
+            CloudAndQrLinkSection(
+                savedPin = linkConfig.cloudPin,
+                currentUser = currentUser,
+                connectionStatus = connectionStatus,
+                cloudSessionActive = cloudSessionActive,
+                onLinkPin = { viewModel.linkWithCloudPin(it) },
+                onQrScanned = { payload ->
+                    payload.ip?.let { wifiIpInput = it }
+                    viewModel.applyScannedQrPayload(payload)
+                },
+                onSignedIn = { viewModel.onGoogleSignedIn(it) },
+                onBeforeSignOut = { viewModel.onBeforeGoogleSignOut() },
+                onSignedOut = { viewModel.onGoogleSignedOut() },
+                onAuthFeedback = { com.example.service.VeloLinkHub.setFeedback(it) }
+            )
+        }
+
+        // Section 3: NSD / Wi-Fi TCP / Bluetooth RFCOMM
         item {
             VeloSection(
                 title = "Conexión con VeloAuto",

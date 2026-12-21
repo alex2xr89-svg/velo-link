@@ -5,4 +5,6 @@
     <string name="notification_channel_name">Servicio Velo Link</string>
     <string name="notification_channel_desc">Mantiene el enlace activo con el estéreo VeloAuto</string>
     <string name="notification_title">Velo Link activo</string>
+    <string name="velo_firebase_project_id" translatable="false">gen-lang-client-0872075370</string>
+    <string name="velo_firestore_database_id" translatable="false">ai-studio-android-velo-44568c59-7a2f-4b2a-be21-b9c79f0f522d</string>
 </resources>

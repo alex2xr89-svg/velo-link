@@ -25,8 +25,12 @@ class VeloPreferencesRepository(private val context: Context) {
         val LINK_START_ON_BOOT = booleanPreferencesKey("link_start_on_boot")
         val NSD_AUTO = booleanPreferencesKey("link_nsd_auto")
         val MANUAL_WIFI_IP = stringPreferencesKey("link_manual_wifi_ip")
+        val MANUAL_WIFI_PORT = intPreferencesKey("link_manual_wifi_port")
         val BT_DEVICE_NAME = stringPreferencesKey("link_bt_device_name")
         val BT_DEVICE_ADDRESS = stringPreferencesKey("link_bt_device_address")
+        val BT_UUID = stringPreferencesKey("link_bt_uuid")
+        val CLOUD_PIN = stringPreferencesKey("link_cloud_pin")
+        val CLOUD_DB_ID = stringPreferencesKey("link_cloud_db_id")
         val SEND_MEDIA = booleanPreferencesKey("link_send_media")
         val SEND_GPS = booleanPreferencesKey("link_send_gps")
         val SEND_BATTERY = booleanPreferencesKey("link_send_battery")
@@ -69,8 +73,12 @@ class VeloPreferencesRepository(private val context: Context) {
             startOnBoot = p[Keys.LINK_START_ON_BOOT] ?: true,
             nsdAutoDiscovery = p[Keys.NSD_AUTO] ?: true,
             manualWifiIp = p[Keys.MANUAL_WIFI_IP] ?: "",
+            manualWifiPort = (p[Keys.MANUAL_WIFI_PORT] ?: VeloConstants.TCP_PORT).takeIf { it in 1..65535 } ?: VeloConstants.TCP_PORT,
             btDeviceName = p[Keys.BT_DEVICE_NAME] ?: "",
             btDeviceAddress = p[Keys.BT_DEVICE_ADDRESS] ?: "",
+            btUuid = (p[Keys.BT_UUID] ?: VeloConstants.RFCOMM_UUID).ifBlank { VeloConstants.RFCOMM_UUID },
+            cloudPin = p[Keys.CLOUD_PIN] ?: "",
+            cloudDbId = (p[Keys.CLOUD_DB_ID] ?: VeloConstants.CLOUD_DATABASE_ID).ifBlank { VeloConstants.CLOUD_DATABASE_ID },
             sendMedia = p[Keys.SEND_MEDIA] ?: true,
             sendGps = p[Keys.SEND_GPS] ?: true,
             sendBattery = p[Keys.SEND_BATTERY] ?: true,
@@ -123,14 +131,58 @@ class VeloPreferencesRepository(private val context: Context) {
         context.veloDataStore.edit { it[Keys.NSD_AUTO] = enabled }
     }
 
-    suspend fun setManualWifiIp(ip: String) {
-        context.veloDataStore.edit { it[Keys.MANUAL_WIFI_IP] = ip.trim() }
+    suspend fun setManualWifiIp(ip: String, port: Int = VeloConstants.TCP_PORT) {
+        context.veloDataStore.edit {
+            it[Keys.MANUAL_WIFI_IP] = ip.trim()
+            it[Keys.MANUAL_WIFI_PORT] = if (port in 1..65535) port else VeloConstants.TCP_PORT
+        }
     }
 
-    suspend fun setBtDevice(name: String, address: String) {
+    suspend fun setBtDevice(name: String, address: String, uuid: String = VeloConstants.RFCOMM_UUID) {
         context.veloDataStore.edit {
             it[Keys.BT_DEVICE_NAME] = name
             it[Keys.BT_DEVICE_ADDRESS] = address
+            it[Keys.BT_UUID] = uuid.ifBlank { VeloConstants.RFCOMM_UUID }
+        }
+    }
+
+    suspend fun setCloudPin(pin: String) {
+        val sanitized = pin.filter { it.isDigit() }.take(6)
+        context.veloDataStore.edit { it[Keys.CLOUD_PIN] = sanitized }
+    }
+
+    suspend fun setCloudDbId(dbId: String) {
+        context.veloDataStore.edit {
+            it[Keys.CLOUD_DB_ID] = dbId.trim().ifBlank { VeloConstants.CLOUD_DATABASE_ID }
+        }
+    }
+
+    suspend fun applyQrPairingConfig(
+        pin: String?,
+        ip: String?,
+        port: Int?,
+        btName: String?,
+        btAddr: String?,
+        btUuid: String?,
+        dbId: String?
+    ) {
+        context.veloDataStore.edit { prefs ->
+            if (!pin.isNullOrBlank()) {
+                val sanitized = pin.filter { it.isDigit() }.take(6)
+                if (sanitized.length == 6) prefs[Keys.CLOUD_PIN] = sanitized
+            }
+            if (!ip.isNullOrBlank()) {
+                prefs[Keys.MANUAL_WIFI_IP] = ip.trim()
+                prefs[Keys.MANUAL_WIFI_PORT] = port?.takeIf { it in 1..65535 } ?: VeloConstants.TCP_PORT
+            }
+            if (!btAddr.isNullOrBlank()) {
+                prefs[Keys.BT_DEVICE_NAME] = btName?.trim().orEmpty().ifBlank { "Velo BT" }
+                prefs[Keys.BT_DEVICE_ADDRESS] = btAddr.trim()
+                prefs[Keys.BT_UUID] = btUuid?.trim().orEmpty().ifBlank { VeloConstants.RFCOMM_UUID }
+            }
+            if (!dbId.isNullOrBlank()) {
+                prefs[Keys.CLOUD_DB_ID] = dbId.trim()
+            }
         }
     }
 

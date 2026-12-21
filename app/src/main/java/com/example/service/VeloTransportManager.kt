@@ -191,7 +191,11 @@ class VeloTransportManager(
     }
 
     @SuppressLint("MissingPermission")
-    suspend fun connectRfcomm(address: String, displayName: String): Boolean {
+    suspend fun connectRfcomm(
+        address: String,
+        displayName: String,
+        uuidString: String = VeloConstants.RFCOMM_UUID
+    ): Boolean {
         if (address.isBlank()) return false
         closeBtSocket(intentional = true)
         intentionalClose = false
@@ -208,7 +212,11 @@ class VeloTransportManager(
                     throw IllegalStateException("Bluetooth está apagado")
                 }
                 val device = adapter.getRemoteDevice(address)
-                val uuid = UUID.fromString(VeloConstants.RFCOMM_UUID)
+                val uuid = try {
+                    UUID.fromString(uuidString.ifBlank { VeloConstants.RFCOMM_UUID })
+                } catch (_: Exception) {
+                    UUID.fromString(VeloConstants.RFCOMM_UUID)
+                }
                 val socket = device.createRfcommSocketToServiceRecord(uuid)
                 adapter.cancelDiscovery()
                 socket.connect()

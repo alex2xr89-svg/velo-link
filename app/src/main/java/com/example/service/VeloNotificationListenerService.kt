@@ -492,11 +492,11 @@ class VeloNotificationListenerService : NotificationListenerService() {
                     onTrackSkippedScheduleResync()
                     true
                 }
-                "rw10" -> {
+                "rw10", "rewind_10" -> {
                     controls.seekTo((currentPos - 10_000L).coerceAtLeast(0L))
                     true
                 }
-                "fw10" -> {
+                "fw10", "forward_10" -> {
                     val target = currentPos + 10_000L
                     controls.seekTo(if (duration > 0L) target.coerceAtMost(duration) else target)
                     true

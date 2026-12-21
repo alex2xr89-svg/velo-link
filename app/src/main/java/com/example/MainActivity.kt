@@ -65,7 +65,10 @@ import androidx.lifecycle.LifecycleEventObserver
 import androidx.lifecycle.compose.LocalLifecycleOwner
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import androidx.lifecycle.viewmodel.compose.viewModel
+import androidx.credentials.CredentialManager
+import com.example.cloud.GoogleAuthHelper
 import com.example.model.ConnectionStatus
+import com.example.model.TransportType
 import com.example.ui.ConnectionPermissionsTab
 import com.example.ui.StereoSettingsTab
 import com.example.ui.VeloLinkViewModel
@@ -75,6 +78,7 @@ import com.example.ui.theme.NeonGreen
 import com.example.ui.theme.NeonGreenContainer
 import com.example.ui.theme.ObsidianBg
 import com.example.ui.theme.StatusError
+import com.example.ui.theme.StatusInfo
 import com.example.ui.theme.StatusMuted
 import com.example.ui.theme.StatusWarning
 import com.example.ui.theme.SurfaceLow
@@ -115,14 +119,35 @@ private fun VeloLinkApp(viewModel: VeloLinkViewModel = viewModel()) {
         onDispose { lifecycleOwner.lifecycle.removeObserver(observer) }
     }
 
+    val context = androidx.compose.ui.platform.LocalContext.current
+    val scope = androidx.compose.runtime.rememberCoroutineScope()
+    LaunchedEffect(Unit) {
+        try {
+            val cm = CredentialManager.create(context)
+            GoogleAuthHelper.attemptAutoSignIn(
+                context = context,
+                credentialManager = cm,
+                scope = scope,
+                onAuthSuccess = { user -> viewModel.onGoogleSignedIn(user) },
+                onUnauthenticated = {}
+            )
+        } catch (_: Exception) {
+        }
+    }
+
     LaunchedEffect(syncFeedback) {
         val msg = syncFeedback ?: return@LaunchedEffect
         snackbarHostState.showSnackbar(msg)
         viewModel.clearFeedback()
     }
 
-    val (pillLabel, pillColor) = when (connectionStatus) {
-        is ConnectionStatus.Connected -> "Enlazado" to NeonGreen
+    val (pillLabel, pillColor) = when (val st = connectionStatus) {
+        is ConnectionStatus.Connected -> when (st.transport) {
+            TransportType.TCP -> "Wi-Fi" to NeonGreen
+            TransportType.RFCOMM -> "Bluetooth" to NeonGreen
+            TransportType.CLOUD -> "Nube" to StatusInfo
+            TransportType.NONE -> "Enlazado" to NeonGreen
+        }
         is ConnectionStatus.Connecting -> "Conectando" to StatusWarning
         is ConnectionStatus.Discovering -> "Buscando" to StatusWarning
         is ConnectionStatus.Error -> "Sin enlace" to StatusError

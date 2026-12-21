@@ -41,6 +41,9 @@ object VeloLinkHub {
     private val _activeRoute = MutableStateFlow<IncomingMessage.Route?>(null)
     val activeRoute: StateFlow<IncomingMessage.Route?> = _activeRoute.asStateFlow()
 
+    private val _cloudSessionActive = MutableStateFlow(false)
+    val cloudSessionActive: StateFlow<Boolean> = _cloudSessionActive.asStateFlow()
+
     @Volatile
     var activeMediaCommandHandler: ((String, Long) -> Boolean)? = null
 
@@ -96,6 +99,10 @@ object VeloLinkHub {
 
     fun setActiveRoute(route: IncomingMessage.Route?) {
         _activeRoute.value = route
+    }
+
+    fun setCloudSessionActive(active: Boolean) {
+        _cloudSessionActive.value = active
     }
 
     fun enqueueSend(line: String): Boolean {

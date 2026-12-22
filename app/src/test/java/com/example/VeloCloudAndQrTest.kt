@@ -60,6 +60,24 @@ class VeloCloudAndQrTest {
     }
 
     @Test
+    fun `qr payload ignores JSON null strings and handles BOM and bt-only payloads`() {
+        val raw = "\uFEFF" + """{"v":1,"pin":"004219","ip":null,"bt":"jeep android bt","btAddr":null}"""
+        val payload = VeloQrPayload.parse(raw)
+        assertNotNull(payload)
+        payload!!
+        assertEquals("004219", payload.pin)
+        assertNull(payload.ip)
+        assertFalse(payload.hasWifi)
+        assertEquals("jeep android bt", payload.btName)
+        assertNull(payload.btAddr)
+        assertTrue(payload.hasBluetooth)
+
+        val btOnly = VeloQrPayload.parse("""{"bt":"VeloAuto"}""")
+        assertNotNull(btOnly)
+        assertEquals("VeloAuto", btOnly!!.btName)
+    }
+
+    @Test
     fun `cloud media map matches exact keys and enforces bounds`() {
         val oversizedArt = "A".repeat(CloudPayloadBuilder.MAX_ART_BASE64 + 10)
         val withoutArt = CloudPayloadBuilder.buildMediaMap(

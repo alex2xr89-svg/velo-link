@@ -61,9 +61,12 @@ object AppUpdateChecker {
 
             client.newCall(request).execute().use { response ->
                 if (!response.isSuccessful) {
-                    return@withContext Result.failure(
-                        IllegalStateException("Servidor respondió HTTP ${response.code}")
-                    )
+                    val msg = if (response.code == 404) {
+                        "No se encontró version.json (HTTP 404). Verifica que el repo sea público y que exista en Releases."
+                    } else {
+                        "Servidor respondió HTTP ${response.code}"
+                    }
+                    return@withContext Result.failure(IllegalStateException(msg))
                 }
                 val body = response.body?.string().orEmpty()
                 if (body.isBlank()) {

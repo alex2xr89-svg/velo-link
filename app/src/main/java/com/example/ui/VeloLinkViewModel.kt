@@ -35,9 +35,13 @@ import com.example.routing.PlaceSuggestion
 import com.example.routing.PlannedRouteOption
 import com.example.routing.RouteFormatting
 import com.example.routing.RouteRepository
+import com.example.BuildConfig
 import com.example.service.VeloLinkHub
 import com.example.service.VeloLinkService
 import com.example.service.VeloNotificationListenerService
+import com.example.update.AppUpdateChecker
+import com.example.update.AppUpdateInfo
+import com.example.update.AppUpdateState
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.MutableStateFlow
@@ -118,6 +122,15 @@ class VeloLinkViewModel(application: Application) : AndroidViewModel(application
 
     private val _routeState = MutableStateFlow(RoutePlannerUiState())
     val routeState: StateFlow<RoutePlannerUiState> = _routeState.asStateFlow()
+
+    private val _updateState = MutableStateFlow<AppUpdateState>(AppUpdateState.Idle)
+    val updateState: StateFlow<AppUpdateState> = _updateState.asStateFlow()
+
+    private val _availableUpdate = MutableStateFlow<AppUpdateInfo?>(null)
+    val availableUpdate: StateFlow<AppUpdateInfo?> = _availableUpdate.asStateFlow()
+
+    private var dismissedUpdateVersionCode: Int? = null
+    private var updateCheckJob: Job? = null
 
     private var destSearchJob: Job? = null
     private var originSearchJob: Job? = null
@@ -859,6 +872,47 @@ class VeloLinkViewModel(application: Application) : AndroidViewModel(application
         } catch (_: Exception) {
             null
         }
+    }
+
+    fun checkForAppUpdate(manual: Boolean = false) {
+        val url = BuildConfig.UPDATE_CHECK_URL
+        if (url.isBlank()) {
+            _updateState.value = AppUpdateState.NotConfigured
+            if (manual) {
+                VeloLinkHub.setFeedback("Actualizaciones automáticas activas en compilaciones de GitHub.")
+            }
+            return
+        }
+        if (updateCheckJob?.isActive == true) return
+        updateCheckJob = viewModelScope.launch {
+            _updateState.value = AppUpdateState.Checking
+            AppUpdateChecker.checkForUpdate(url, BuildConfig.VERSION_CODE)
+                .onSuccess { info ->
+                    if (info != null) {
+                        _updateState.value = AppUpdateState.UpdateAvailable(info)
+                        if (manual || dismissedUpdateVersionCode != info.versionCode) {
+                            _availableUpdate.value = info
+                        }
+                    } else {
+                        _updateState.value = AppUpdateState.UpToDate
+                        if (manual) {
+                            VeloLinkHub.setFeedback("Ya tienes la última versión (v${BuildConfig.VERSION_NAME})")
+                        }
+                    }
+                }
+                .onFailure { err ->
+                    val detail = err.localizedMessage ?: "sin conexión"
+                    _updateState.value = AppUpdateState.Error(detail)
+                    if (manual) {
+                        VeloLinkHub.setFeedback("No se pudo revisar actualizaciones ($detail)")
+                    }
+                }
+        }
+    }
+
+    fun dismissUpdateDialog() {
+        dismissedUpdateVersionCode = _availableUpdate.value?.versionCode
+        _availableUpdate.value = null
     }
 
     fun clearFeedback() {

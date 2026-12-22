@@ -40,9 +40,11 @@ import androidx.compose.material.icons.rounded.Refresh
 import androidx.compose.material.icons.rounded.Search
 import androidx.compose.material.icons.rounded.Security
 import androidx.compose.material.icons.rounded.Sensors
+import androidx.compose.material.icons.rounded.SystemUpdate
 import androidx.compose.material.icons.rounded.Wifi
 import androidx.compose.material3.Button
 import androidx.compose.material3.ButtonDefaults
+import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.DropdownMenu
 import androidx.compose.material3.DropdownMenuItem
 import androidx.compose.material3.Icon
@@ -67,9 +69,11 @@ import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
+import com.example.BuildConfig
 import com.example.model.ConnectionStatus
 import com.example.model.VeloConstants
 import com.example.service.VeloNotificationListenerService
+import com.example.update.AppUpdateState
 import com.example.ui.components.VeloDivider
 import com.example.ui.components.VeloSection
 import com.example.ui.components.VeloStatusPill
@@ -102,6 +106,7 @@ fun ConnectionPermissionsTab(
     val lastChatSummary by viewModel.lastChatSummary.collectAsStateWithLifecycle()
     val currentUser by viewModel.currentUser.collectAsStateWithLifecycle()
     val cloudSessionActive by viewModel.cloudSessionActive.collectAsStateWithLifecycle()
+    val updateState by viewModel.updateState.collectAsStateWithLifecycle()
 
     var wifiIpInput by remember { mutableStateOf(linkConfig.manualWifiIp) }
     LaunchedEffect(linkConfig.manualWifiIp) {
@@ -660,7 +665,69 @@ fun ConnectionPermissionsTab(
             }
         }
 
-        // Remove old Creator Program footnote now that NotificationListenerService is enabled per user confirmation
+        // Section 5: Version & Updates
+        item {
+            VeloSection(
+                title = "Versión y actualizaciones",
+                icon = Icons.Rounded.SystemUpdate,
+                tag = "v${BuildConfig.VERSION_NAME}"
+            ) {
+                Row(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .padding(horizontal = 16.dp, vertical = 12.dp),
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.SpaceBetween
+                ) {
+                    Column(modifier = Modifier.weight(1f)) {
+                        Text(
+                            text = "Velo Link v${BuildConfig.VERSION_NAME} (#${BuildConfig.VERSION_CODE})",
+                            style = MaterialTheme.typography.bodyMedium,
+                            color = MaterialTheme.colorScheme.onSurface
+                        )
+                        val updateSubtitle = when (val st = updateState) {
+                            AppUpdateState.Checking -> "Buscando nueva versión…"
+                            AppUpdateState.UpToDate -> "Ya tienes la última versión"
+                            AppUpdateState.NotConfigured -> "Compila en GitHub para activar avisos"
+                            is AppUpdateState.UpdateAvailable -> "Nueva versión disponible: v${st.info.versionName}"
+                            is AppUpdateState.Error -> "Sin conexión al revisar"
+                            AppUpdateState.Idle -> "Revisa si hay una actualización en GitHub"
+                        }
+                        Text(
+                            text = updateSubtitle,
+                            style = MaterialTheme.typography.bodySmall,
+                            color = if (updateState is AppUpdateState.UpdateAvailable) NeonGreen else TextSecondary
+                        )
+                    }
+                    Spacer(modifier = Modifier.width(8.dp))
+                    val checking = updateState is AppUpdateState.Checking
+                    OutlinedButton(
+                        onClick = { viewModel.checkForAppUpdate(manual = true) },
+                        enabled = !checking,
+                        border = BorderStroke(1.dp, BorderSubtle),
+                        contentPadding = PaddingValues(horizontal = 12.dp, vertical = 10.dp),
+                        modifier = Modifier.testTag("check_update_button")
+                    ) {
+                        if (checking) {
+                            CircularProgressIndicator(
+                                strokeWidth = 2.dp,
+                                color = NeonGreen,
+                                modifier = Modifier.size(16.dp)
+                            )
+                        } else {
+                            Icon(
+                                imageVector = Icons.Rounded.Refresh,
+                                contentDescription = "Buscar actualización",
+                                tint = NeonGreen,
+                                modifier = Modifier.size(16.dp)
+                            )
+                            Spacer(modifier = Modifier.width(6.dp))
+                            Text("Buscar", color = NeonGreen)
+                        }
+                    }
+                }
+            }
+        }
     }
 }
 

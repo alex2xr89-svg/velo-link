@@ -72,7 +72,9 @@ import com.example.model.TransportType
 import com.example.ui.ConnectionPermissionsTab
 import com.example.ui.StereoSettingsTab
 import com.example.ui.VeloLinkViewModel
+import com.example.ui.components.AppUpdateDialog
 import com.example.ui.components.VeloStatusPill
+import com.example.update.AppUpdateChecker
 import com.example.ui.theme.BorderSubtle
 import com.example.ui.theme.NeonGreen
 import com.example.ui.theme.NeonGreenContainer
@@ -121,7 +123,9 @@ private fun VeloLinkApp(viewModel: VeloLinkViewModel = viewModel()) {
 
     val context = androidx.compose.ui.platform.LocalContext.current
     val scope = androidx.compose.runtime.rememberCoroutineScope()
+    val availableUpdate by viewModel.availableUpdate.collectAsStateWithLifecycle()
     LaunchedEffect(Unit) {
+        viewModel.checkForAppUpdate(manual = false)
         try {
             val cm = CredentialManager.create(context)
             GoogleAuthHelper.attemptAutoSignIn(
@@ -133,6 +137,21 @@ private fun VeloLinkApp(viewModel: VeloLinkViewModel = viewModel()) {
             )
         } catch (_: Exception) {
         }
+    }
+
+    availableUpdate?.let { info ->
+        AppUpdateDialog(
+            currentVersionName = BuildConfig.VERSION_NAME,
+            updateInfo = info,
+            onDownload = {
+                val opened = AppUpdateChecker.openDownloadUrl(context, info)
+                if (!opened) {
+                    com.example.service.VeloLinkHub.setFeedback("No se pudo abrir el enlace de descarga")
+                }
+                viewModel.dismissUpdateDialog()
+            },
+            onDismiss = { viewModel.dismissUpdateDialog() }
+        )
     }
 
     LaunchedEffect(syncFeedback) {

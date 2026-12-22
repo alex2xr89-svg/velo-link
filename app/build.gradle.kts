@@ -12,12 +12,30 @@ android {
   namespace = "com.example"
   compileSdk { version = release(37) { minorApiLevel = 0 } }
 
+  val veloVersionCode = providers.gradleProperty("veloVersionCode").orNull?.toIntOrNull() ?: 1
+  val veloVersionName = providers.gradleProperty("veloVersionName").orNull
+    ?.trim()
+    ?.takeIf { it.isNotEmpty() }
+    ?: "1.0"
+  val veloGithubRepo = providers.gradleProperty("veloGithubRepo").orNull
+    ?.trim()
+    ?.takeIf { it.matches(Regex("^[A-Za-z0-9._-]+/[A-Za-z0-9._-]+$")) }
+    ?: ""
+  val veloUpdateCheckUrl = if (veloGithubRepo.isNotEmpty()) {
+    "https://github.com/$veloGithubRepo/releases/download/latest/version.json"
+  } else {
+    ""
+  }
+
   defaultConfig {
     applicationId = "com.aistudio.velolink.rxkmtq"
     minSdk = 24
     targetSdk = 37
-    versionCode = 1
-    versionName = "1.0"
+    versionCode = veloVersionCode
+    versionName = veloVersionName
+
+    buildConfigField("String", "GITHUB_REPO", "\"$veloGithubRepo\"")
+    buildConfigField("String", "UPDATE_CHECK_URL", "\"$veloUpdateCheckUrl\"")
 
     testInstrumentationRunner = "androidx.test.runner.AndroidJUnitRunner"
   }

@@ -179,18 +179,47 @@ jobs:
           fi
 
       - name: Build Debug APK
-        run: ./gradlew :app:assembleDebug --stacktrace
+        run: >
+          ./gradlew :app:assembleDebug
+          -PveloVersionCode=${{ github.run_number }}
+          -PveloVersionName=1.0.${{ github.run_number }}
+          -PveloGithubRepo=${{ github.repository }}
+          --stacktrace
 
-      - name: Prepare APK
+      - name: Prepare APK and version.json
+        shell: bash
+        env:
+          REPO: ${{ github.repository }}
+          RUN_NUMBER: ${{ github.run_number }}
         run: |
           mkdir -p dist
           cp app/build/outputs/apk/debug/app-debug.apk dist/VeloLink-debug.apk
+          COMMIT_MSG="$(git log -1 --pretty=%s 2>/dev/null || echo 'Actualización disponible')"
+          export COMMIT_MSG
+          python3 - <<'PY'
+          import datetime, json, os
+          repo = os.environ["REPO"]
+          run_num = int(os.environ["RUN_NUMBER"])
+          data = {
+              "versionCode": run_num,
+              "versionName": f"1.0.{run_num}",
+              "downloadUrl": f"https://github.com/{repo}/releases/download/latest/VeloLink-debug.apk",
+              "releaseUrl": f"https://github.com/{repo}/releases/tag/latest",
+              "notes": os.environ.get("COMMIT_MSG", "").strip()[:240],
+              "publishedAt": datetime.datetime.now(datetime.timezone.utc).isoformat()
+          }
+          with open("dist/version.json", "w", encoding="utf-8") as f:
+              json.dump(data, f, ensure_ascii=False, indent=2)
+          print("Generated dist/version.json:", json.dumps(data, ensure_ascii=False))
+          PY
 
       - name: Upload APK as workflow artifact
         uses: actions/upload-artifact@v4
         with:
           name: VeloLink-debug-apk
-          path: dist/VeloLink-debug.apk
+          path: |
+            dist/VeloLink-debug.apk
+            dist/version.json
           retention-days: 30
 
       - name: Publish APK to GitHub Releases
@@ -198,8 +227,10 @@ jobs:
         if: github.event_name == 'push' || github.event_name == 'workflow_dispatch'
         with:
           tag_name: latest
-          name: "Velo Link (APK)"
-          body: "APK compilado automáticamente desde GitHub Actions. Descarga **VeloLink-debug.apk** para instalarlo en tu teléfono Android."
-          files: dist/VeloLink-debug.apk
+          name: "Velo Link (v1.0.${{ github.run_number }})"
+          body: "APK compilado automáticamente desde GitHub Actions (**v1.0.${{ github.run_number }}**). Descarga **VeloLink-debug.apk** para instalarlo en tu teléfono Android."
+          files: |
+            dist/VeloLink-debug.apk
+            dist/version.json
         env:
           GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}

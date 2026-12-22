@@ -116,9 +116,13 @@ object GoogleAuthHelper {
             return
         }
         val clientId = try {
-            context.getString(R.string.default_web_client_id)
+            context.getString(R.string.default_web_client_id).trim()
         } catch (_: Exception) {
             onAuthError("Falta configuración de Google Sign-In (default_web_client_id).")
+            return
+        }
+        if (clientId.isBlank()) {
+            onAuthError("El ID de cliente web de Google (default_web_client_id) está vacío.")
             return
         }
         val signInOption = GetSignInWithGoogleOption.Builder(serverClientId = clientId).build()
@@ -141,16 +145,36 @@ object GoogleAuthHelper {
                         onAuthError("No se obtuvo el usuario de Firebase tras autenticar.")
                     }
                 } else {
-                    onAuthError("Tipo de credencial inesperado.")
+                    onAuthError("Tipo de credencial inesperado: ${cred.type}")
                 }
             } catch (e: GetCredentialCancellationException) {
                 Log.w(TAG, "Google Sign-In flow cancelled or dismissed: ${e.message}", e)
-                onAuthCancelled()
+                val raw = e.message.orEmpty()
+                val looksLikeConfigError = raw.contains("28444") ||
+                    raw.contains("DEVELOPER_ERROR", ignoreCase = true) ||
+                    raw.contains("developer", ignoreCase = true) ||
+                    raw.contains("reauth", ignoreCase = true) ||
+                    raw.contains("sha", ignoreCase = true) ||
+                    raw.contains("10:")
+                if (looksLikeConfigError) {
+                    onAuthError("Google rechazó la firma/configuración del APK ($raw). Verifica que el SHA-1 del keystore coincida con Firebase.")
+                } else {
+                    onAuthCancelled()
+                }
             } catch (e: CancellationException) {
                 throw e
+            } catch (e: androidx.credentials.exceptions.NoCredentialException) {
+                Log.w(TAG, "No Google credential available: ${e.message}", e)
+                onAuthError("No hay cuentas de Google disponibles en el teléfono o Play Services no pudo mostrarlas (${e.localizedMessage ?: "NoCredential"}). Revisa que el SHA-1 del APK coincida con Firebase.")
+            } catch (e: androidx.credentials.exceptions.GetCredentialException) {
+                Log.e(TAG, "CredentialManager error (${e.type}): ${e.message}", e)
+                onAuthError("Error de Google Sign-In [${e.type}]: ${e.localizedMessage ?: e.message ?: "sin detalle"}")
+            } catch (e: com.google.firebase.auth.FirebaseAuthException) {
+                Log.e(TAG, "FirebaseAuth error (${e.errorCode}): ${e.message}", e)
+                onAuthError("Error de Firebase Auth [${e.errorCode}]: ${e.localizedMessage ?: "sin detalle"}")
             } catch (e: Exception) {
                 Log.e(TAG, "Google Sign-In failed", e)
-                onAuthError(e.localizedMessage ?: "Error al iniciar sesión con Google.")
+                onAuthError("Error al iniciar sesión: ${e.javaClass.simpleName} · ${e.localizedMessage ?: "sin detalle"}")
             }
         }
     }

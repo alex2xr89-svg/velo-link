@@ -97,6 +97,7 @@ fun CloudAndQrLinkSection(
     var pinDraft by remember { mutableStateOf(savedPin) }
     var isAuthLoading by remember { mutableStateOf(false) }
     var showQrScanner by remember { mutableStateOf(false) }
+    var authErrorMessage by remember { mutableStateOf<String?>(null) }
 
     LaunchedEffect(savedPin) {
         if (savedPin.isNotEmpty()) {
@@ -343,20 +344,24 @@ fun CloudAndQrLinkSection(
                 OutlinedButton(
                     onClick = {
                         isAuthLoading = true
+                        authErrorMessage = null
                         GoogleAuthHelper.signInWithGoogle(
                             context = context,
                             credentialManager = credentialManager,
                             scope = scope,
                             onAuthSuccess = { user ->
                                 isAuthLoading = false
+                                authErrorMessage = null
                                 onSignedIn(user)
                             },
                             onAuthError = { msg ->
                                 isAuthLoading = false
+                                authErrorMessage = msg
                                 onAuthFeedback(msg)
                             },
                             onAuthCancelled = {
                                 isAuthLoading = false
+                                authErrorMessage = "Inicio de sesión cancelado o cerrado. Si no apareció el selector de cuentas, verifica que el APK use el mismo SHA-1 registrado en Firebase."
                             }
                         )
                     },
@@ -388,6 +393,7 @@ fun CloudAndQrLinkSection(
                 OutlinedButton(
                     onClick = {
                         isAuthLoading = true
+                        authErrorMessage = null
                         onBeforeSignOut()
                         GoogleAuthHelper.signOut(
                             credentialManager = credentialManager,
@@ -415,6 +421,18 @@ fun CloudAndQrLinkSection(
                     Text("Cerrar sesión", color = StatusError, maxLines = 1)
                 }
             }
+        }
+
+        authErrorMessage?.let { msg ->
+            Text(
+                text = msg,
+                style = MaterialTheme.typography.bodySmall,
+                color = StatusError,
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .padding(start = 16.dp, end = 16.dp, bottom = 12.dp)
+                    .testTag("google_auth_error_text")
+            )
         }
     }
 }

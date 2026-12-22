@@ -38,6 +38,14 @@ object StereoOptions {
         ConfigOption("normal_violet", "Violeta", SwatchNormalViolet, "Normal"),
         ConfigOption("normal_gold", "Oro", SwatchNormalGold, "Normal"),
         ConfigOption("normal_ice", "Hielo", SwatchNormalIce, "Normal"),
+        ConfigOption("normal_coral", "Coral", SwatchNormalCoral, "Normal"),
+        ConfigOption("normal_copper", "Cobre", SwatchNormalCopper, "Normal"),
+        ConfigOption("normal_slate", "Pizarra", SwatchNormalSlate, "Normal"),
+        ConfigOption("normal_mint", "Menta", SwatchNormalMint, "Normal"),
+        ConfigOption("normal_indigo", "Índigo", SwatchNormalIndigo, "Normal"),
+        ConfigOption("normal_rose", "Rosa", SwatchNormalRose, "Normal"),
+        ConfigOption("normal_sand", "Arena", SwatchNormalSand, "Normal"),
+        ConfigOption("normal_burgundy", "Vino", SwatchNormalBurgundy, "Normal"),
         ConfigOption("neon_green", "Verde", SwatchNeonGreen, "Neón"),
         ConfigOption("neon_cyan", "Cian", SwatchNeonCyan, "Neón"),
         ConfigOption("neon_lime", "Lima", SwatchNeonLime, "Neón"),
@@ -46,7 +54,14 @@ object StereoOptions {
         ConfigOption("neon_purple", "Púrpura", SwatchNeonPurple, "Neón"),
         ConfigOption("neon_red", "Rojo", SwatchNeonRed, "Neón"),
         ConfigOption("neon_blue", "Azul", SwatchNeonBlue, "Neón"),
-        ConfigOption("neon_gold", "Oro", SwatchNeonGold, "Neón")
+        ConfigOption("neon_gold", "Oro", SwatchNeonGold, "Neón"),
+        ConfigOption("neon_pink", "Rosa", SwatchNeonPink, "Neón"),
+        ConfigOption("neon_aqua", "Aqua", SwatchNeonAqua, "Neón"),
+        ConfigOption("neon_yellow", "Amarillo", SwatchNeonYellow, "Neón"),
+        ConfigOption("neon_violet", "Violeta", SwatchNeonViolet, "Neón"),
+        ConfigOption("neon_coral", "Coral", SwatchNeonCoral, "Neón"),
+        ConfigOption("neon_ice", "Hielo", SwatchNeonIce, "Neón"),
+        ConfigOption("neon_emerald", "Esmeralda", SwatchNeonEmerald, "Neón")
     )
 
     val backgroundStyles = listOf(

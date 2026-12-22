@@ -322,17 +322,17 @@ fun CloudAndQrLinkSection(
                 )
                 Column(modifier = Modifier.weight(1f)) {
                     Text(
-                        text = if (currentUser != null) "Cuenta Google vinculada" else "Enlace en la nube (opcional)",
+                        text = if (currentUser != null) "Cuenta Google vinculada" else "Cuenta Google",
                         style = MaterialTheme.typography.bodyMedium,
                         color = TextPrimary,
                         maxLines = 1,
                         overflow = TextOverflow.Ellipsis
                     )
                     Text(
-                        text = currentUser?.email ?: "Inicia sesión para usar el respaldo por PIN",
+                        text = currentUser?.email ?: "Opcional · respaldo por PIN",
                         style = MaterialTheme.typography.labelSmall,
                         color = TextSecondary,
-                        maxLines = 1,
+                        maxLines = 2,
                         overflow = TextOverflow.Ellipsis
                     )
                 }

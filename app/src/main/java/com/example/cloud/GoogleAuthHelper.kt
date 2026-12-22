@@ -157,7 +157,9 @@ object GoogleAuthHelper {
                     raw.contains("sha", ignoreCase = true) ||
                     raw.contains("10:")
                 if (looksLikeConfigError) {
-                    onAuthError("Google rechazó la firma/configuración del APK ($raw). Verifica que el SHA-1 del keystore coincida con Firebase.")
+                    val sha1 = getAppSigningSha1(context)
+                    val shaHint = if (sha1 != null) "\nSHA-1 de este APK: $sha1" else ""
+                    onAuthError("Google rechazó la firma/configuración del APK ($raw).$shaHint\nVerifica que este SHA-1 coincida con el registrado en Firebase.")
                 } else {
                     onAuthCancelled()
                 }
@@ -165,7 +167,9 @@ object GoogleAuthHelper {
                 throw e
             } catch (e: androidx.credentials.exceptions.NoCredentialException) {
                 Log.w(TAG, "No Google credential available: ${e.message}", e)
-                onAuthError("No hay cuentas de Google disponibles en el teléfono o Play Services no pudo mostrarlas (${e.localizedMessage ?: "NoCredential"}). Revisa que el SHA-1 del APK coincida con Firebase.")
+                val sha1 = getAppSigningSha1(context)
+                val shaHint = if (sha1 != null) "\nSHA-1 de este APK: $sha1" else ""
+                onAuthError("No hay cuentas de Google disponibles o Play Services rechazó la app (${e.localizedMessage ?: "NoCredential"}).$shaHint")
             } catch (e: androidx.credentials.exceptions.GetCredentialException) {
                 Log.e(TAG, "CredentialManager error (${e.type}): ${e.message}", e)
                 onAuthError("Error de Google Sign-In [${e.type}]: ${e.localizedMessage ?: e.message ?: "sin detalle"}")
@@ -176,6 +180,30 @@ object GoogleAuthHelper {
                 Log.e(TAG, "Google Sign-In failed", e)
                 onAuthError("Error al iniciar sesión: ${e.javaClass.simpleName} · ${e.localizedMessage ?: "sin detalle"}")
             }
+        }
+    }
+
+    @Suppress("DEPRECATION")
+    private fun getAppSigningSha1(context: Context): String? {
+        return try {
+            val pm = context.packageManager
+            val certBytes = if (android.os.Build.VERSION.SDK_INT >= android.os.Build.VERSION_CODES.P) {
+                val info = pm.getPackageInfo(
+                    context.packageName,
+                    android.content.pm.PackageManager.GET_SIGNING_CERTIFICATES
+                )
+                info.signingInfo?.apkContentsSigners?.firstOrNull()?.toByteArray()
+            } else {
+                val info = pm.getPackageInfo(
+                    context.packageName,
+                    android.content.pm.PackageManager.GET_SIGNATURES
+                )
+                info.signatures?.firstOrNull()?.toByteArray()
+            } ?: return null
+            val digest = java.security.MessageDigest.getInstance("SHA-1").digest(certBytes)
+            digest.joinToString(":") { "%02X".format(it) }
+        } catch (_: Exception) {
+            null
         }
     }
 

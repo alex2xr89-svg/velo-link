@@ -181,7 +181,6 @@ private fun VeloLinkApp(viewModel: VeloLinkViewModel = viewModel()) {
             bottomBar = {
                 if (!useRail) {
                     NavigationBar(
-                        modifier = Modifier.windowInsetsPadding(WindowInsets.navigationBars),
                         containerColor = SurfaceLow,
                         tonalElevation = 0.dp
                     ) {

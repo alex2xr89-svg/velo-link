@@ -62,10 +62,6 @@ import com.example.ui.components.OsmdroidRouteMap
 import com.example.ui.components.VeloDivider
 import com.example.ui.components.VeloSection
 import com.example.ui.theme.BorderSubtle
-import com.example.ui.theme.NeonGreen
-import com.example.ui.theme.NeonGreenContainer
-import com.example.ui.theme.OnNeonGreen
-import com.example.ui.theme.OnNeonGreenContainer
 import com.example.ui.theme.StatusError
 import com.example.ui.theme.StatusInfo
 import com.example.ui.theme.SurfaceHigh
@@ -201,7 +197,7 @@ fun RoutePlannerSection(
                                 Icon(
                                     imageVector = Icons.Rounded.MyLocation,
                                     contentDescription = "Usar Mi GPS",
-                                    tint = NeonGreen,
+                                    tint = MaterialTheme.colorScheme.primary,
                                     modifier = Modifier.size(18.dp)
                                 )
                             }
@@ -247,14 +243,14 @@ fun RoutePlannerSection(
                             if (state.isSearchingOrigin) {
                                 CircularProgressIndicator(
                                     strokeWidth = 2.dp,
-                                    color = NeonGreen,
+                                    color = MaterialTheme.colorScheme.primary,
                                     modifier = Modifier.size(18.dp)
                                 )
                             } else {
                                 Icon(
                                     imageVector = Icons.Rounded.Search,
                                     contentDescription = "Buscar origen",
-                                    tint = NeonGreen
+                                    tint = MaterialTheme.colorScheme.primary
                                 )
                             }
                         }
@@ -303,7 +299,7 @@ fun RoutePlannerSection(
                     enabled = !state.isSearchingDestination && state.destinationQuery.trim().length >= 2,
                     colors = ButtonDefaults.buttonColors(
                         containerColor = SurfaceHighest,
-                        contentColor = NeonGreen
+                        contentColor = MaterialTheme.colorScheme.primary
                     ),
                     contentPadding = PaddingValues(horizontal = 12.dp, vertical = 14.dp),
                     modifier = Modifier
@@ -313,7 +309,7 @@ fun RoutePlannerSection(
                     if (state.isSearchingDestination) {
                         CircularProgressIndicator(
                             strokeWidth = 2.dp,
-                            color = NeonGreen,
+                            color = MaterialTheme.colorScheme.primary,
                             modifier = Modifier.size(18.dp)
                         )
                     } else {
@@ -344,7 +340,7 @@ fun RoutePlannerSection(
                 ) {
                     CircularProgressIndicator(
                         strokeWidth = 2.dp,
-                        color = NeonGreen,
+                        color = MaterialTheme.colorScheme.primary,
                         modifier = Modifier.size(16.dp)
                     )
                     Text(
@@ -370,8 +366,8 @@ fun RoutePlannerSection(
                     modifier = Modifier
                         .fillMaxWidth()
                         .clip(RoundedCornerShape(10.dp))
-                        .background(NeonGreenContainer.copy(alpha = 0.6f))
-                        .border(1.dp, NeonGreen.copy(alpha = 0.45f), RoundedCornerShape(10.dp))
+                        .background(MaterialTheme.colorScheme.primaryContainer.copy(alpha = 0.6f))
+                        .border(1.dp, MaterialTheme.colorScheme.primary.copy(alpha = 0.45f), RoundedCornerShape(10.dp))
                         .padding(horizontal = 12.dp, vertical = 8.dp),
                     verticalAlignment = Alignment.CenterVertically,
                     horizontalArrangement = Arrangement.spacedBy(8.dp)
@@ -379,7 +375,7 @@ fun RoutePlannerSection(
                     Icon(
                         imageVector = Icons.Rounded.CheckCircle,
                         contentDescription = null,
-                        tint = NeonGreen,
+                        tint = MaterialTheme.colorScheme.primary,
                         modifier = Modifier.size(16.dp)
                     )
                     Text(
@@ -392,7 +388,7 @@ fun RoutePlannerSection(
                             }
                         },
                         style = MaterialTheme.typography.bodySmall,
-                        color = OnNeonGreenContainer,
+                        color = MaterialTheme.colorScheme.onPrimaryContainer,
                         maxLines = 1,
                         overflow = TextOverflow.Ellipsis
                     )
@@ -437,14 +433,14 @@ fun RoutePlannerSection(
                             colors = FilterChipDefaults.filterChipColors(
                                 containerColor = SurfaceHigh,
                                 labelColor = TextSecondary,
-                                selectedContainerColor = NeonGreenContainer,
-                                selectedLabelColor = NeonGreen
+                                selectedContainerColor = MaterialTheme.colorScheme.primaryContainer,
+                                selectedLabelColor = MaterialTheme.colorScheme.primary
                             ),
                             border = FilterChipDefaults.filterChipBorder(
                                 enabled = true,
                                 selected = isSelected,
                                 borderColor = BorderSubtle,
-                                selectedBorderColor = NeonGreen
+                                selectedBorderColor = MaterialTheme.colorScheme.primary
                             ),
                             modifier = Modifier
                                 .heightIn(min = 48.dp)
@@ -463,8 +459,8 @@ fun RoutePlannerSection(
                     onClick = onSendRoute,
                     enabled = selectedOption != null && state.selectedDestination != null && !state.isCalculatingRoutes,
                     colors = ButtonDefaults.buttonColors(
-                        containerColor = NeonGreen,
-                        contentColor = OnNeonGreen
+                        containerColor = MaterialTheme.colorScheme.primary,
+                        contentColor = MaterialTheme.colorScheme.onPrimary
                     ),
                     contentPadding = PaddingValues(horizontal = 14.dp, vertical = 14.dp),
                     modifier = Modifier
@@ -540,7 +536,7 @@ private fun SuggestionList(
                 Icon(
                     imageVector = Icons.Rounded.Place,
                     contentDescription = null,
-                    tint = NeonGreen,
+                    tint = MaterialTheme.colorScheme.primary,
                     modifier = Modifier.size(18.dp)
                 )
                 Column(modifier = Modifier.weight(1f)) {
@@ -569,12 +565,12 @@ private fun SuggestionList(
 
 @Composable
 private fun routeTextFieldColors() = OutlinedTextFieldDefaults.colors(
-    focusedBorderColor = NeonGreen,
+    focusedBorderColor = MaterialTheme.colorScheme.primary,
     unfocusedBorderColor = BorderSubtle,
-    cursorColor = NeonGreen,
+    cursorColor = MaterialTheme.colorScheme.primary,
     focusedContainerColor = SurfaceHigh,
     unfocusedContainerColor = SurfaceHigh,
-    focusedLabelColor = NeonGreen,
+    focusedLabelColor = MaterialTheme.colorScheme.primary,
     unfocusedLabelColor = TextSecondary,
     focusedTextColor = TextPrimary,
     unfocusedTextColor = TextPrimary

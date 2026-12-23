@@ -73,7 +73,6 @@ import androidx.core.content.ContextCompat
 import androidx.lifecycle.compose.LocalLifecycleOwner
 import com.example.cloud.VeloQrPayload
 import com.example.ui.theme.BorderSubtle
-import com.example.ui.theme.NeonGreen
 import com.example.ui.theme.ObsidianBg
 import com.example.ui.theme.StatusError
 import com.example.ui.theme.TextPrimary
@@ -96,6 +95,7 @@ fun QrScannerDialog(
 ) {
     val context = LocalContext.current
     val lifecycleOwner = LocalLifecycleOwner.current
+    val accent = MaterialTheme.colorScheme.primary
     var hintMessage by remember { mutableStateOf("Apunta al código QR en la pantalla de Velo") }
     var isErrorHint by remember { mutableStateOf(false) }
     var activeCamera by remember { mutableStateOf<Camera?>(null) }
@@ -289,7 +289,7 @@ fun QrScannerDialog(
                     blendMode = BlendMode.Clear
                 )
                 drawRoundRect(
-                    color = NeonGreen,
+                    color = accent,
                     topLeft = Offset(left, top),
                     size = ComposeSize(frameSide, frameSide),
                     cornerRadius = CornerRadius(24.dp.toPx(), 24.dp.toPx()),
@@ -314,7 +314,7 @@ fun QrScannerDialog(
                     Icon(
                         imageVector = Icons.Rounded.QrCodeScanner,
                         contentDescription = null,
-                        tint = NeonGreen,
+                        tint = accent,
                         modifier = Modifier.size(22.dp)
                     )
                     Text(
@@ -335,7 +335,7 @@ fun QrScannerDialog(
                             modifier = Modifier
                                 .clip(CircleShape)
                                 .background(
-                                    if (torchEnabled) NeonGreen.copy(alpha = 0.25f)
+                                    if (torchEnabled) accent.copy(alpha = 0.25f)
                                     else Color.Black.copy(alpha = 0.55f)
                                 )
                                 .testTag("qr_torch_button")
@@ -343,7 +343,7 @@ fun QrScannerDialog(
                             Icon(
                                 imageVector = if (torchEnabled) Icons.Rounded.FlashOn else Icons.Rounded.FlashOff,
                                 contentDescription = if (torchEnabled) "Apagar linterna" else "Encender linterna",
-                                tint = if (torchEnabled) NeonGreen else Color.White
+                                tint = if (torchEnabled) accent else Color.White
                             )
                         }
                     }
@@ -394,13 +394,13 @@ fun QrScannerDialog(
                             },
                             enabled = enabled,
                             colors = ButtonDefaults.outlinedButtonColors(
-                                containerColor = if (isSelected) NeonGreen.copy(alpha = 0.22f)
+                                containerColor = if (isSelected) accent.copy(alpha = 0.22f)
                                 else Color.Black.copy(alpha = 0.55f),
-                                contentColor = if (isSelected) NeonGreen else TextPrimary
+                                contentColor = if (isSelected) accent else TextPrimary
                             ),
                             border = BorderStroke(
                                 1.dp,
-                                if (isSelected) NeonGreen else BorderSubtle
+                                if (isSelected) accent else BorderSubtle
                             ),
                             contentPadding = PaddingValues(horizontal = 14.dp, vertical = 6.dp),
                             modifier = Modifier

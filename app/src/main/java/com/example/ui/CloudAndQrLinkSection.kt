@@ -64,9 +64,6 @@ import com.example.ui.components.VeloDivider
 import com.example.ui.components.VeloSection
 import com.example.ui.components.VeloStatusPill
 import com.example.ui.theme.BorderSubtle
-import com.example.ui.theme.NeonGreen
-import com.example.ui.theme.NeonGreenContainer
-import com.example.ui.theme.OnNeonGreen
 import com.example.ui.theme.StatusError
 import com.example.ui.theme.StatusInfo
 import com.example.ui.theme.StatusMuted
@@ -126,6 +123,10 @@ fun CloudAndQrLinkSection(
         )
     }
 
+    val accent = MaterialTheme.colorScheme.primary
+    val onAccent = MaterialTheme.colorScheme.onPrimary
+    val accentContainer = MaterialTheme.colorScheme.primaryContainer
+
     val activeTransport = (connectionStatus as? ConnectionStatus.Connected)?.transport ?: TransportType.NONE
     val badgeTag = when {
         activeTransport == TransportType.TCP -> "Wi-Fi"
@@ -150,19 +151,19 @@ fun CloudAndQrLinkSection(
         ) {
             VeloStatusPill(
                 label = "Wi-Fi",
-                dotColor = if (activeTransport == TransportType.TCP) NeonGreen else StatusMuted,
+                dotColor = if (activeTransport == TransportType.TCP) accent else StatusMuted,
                 modifier = Modifier.testTag("transport_pill_wifi")
             )
             VeloStatusPill(
                 label = "Bluetooth",
-                dotColor = if (activeTransport == TransportType.RFCOMM) NeonGreen else StatusMuted,
+                dotColor = if (activeTransport == TransportType.RFCOMM) accent else StatusMuted,
                 modifier = Modifier.testTag("transport_pill_bt")
             )
             VeloStatusPill(
                 label = "Nube",
                 dotColor = when {
                     activeTransport == TransportType.CLOUD -> StatusInfo
-                    cloudSessionActive -> NeonGreen.copy(alpha = 0.7f)
+                    cloudSessionActive -> accent.copy(alpha = 0.7f)
                     else -> StatusMuted
                 },
                 modifier = Modifier.testTag("transport_pill_cloud")
@@ -191,8 +192,8 @@ fun CloudAndQrLinkSection(
                     }
                 },
                 colors = ButtonDefaults.buttonColors(
-                    containerColor = NeonGreen,
-                    contentColor = OnNeonGreen
+                    containerColor = accent,
+                    contentColor = onAccent
                 ),
                 contentPadding = PaddingValues(horizontal = 14.dp, vertical = 14.dp),
                 modifier = Modifier
@@ -259,9 +260,9 @@ fun CloudAndQrLinkSection(
                         }
                     ),
                     colors = OutlinedTextFieldDefaults.colors(
-                        focusedBorderColor = NeonGreen,
+                        focusedBorderColor = accent,
                         unfocusedBorderColor = BorderSubtle,
-                        cursorColor = NeonGreen,
+                        cursorColor = accent,
                         focusedContainerColor = SurfaceHigh,
                         unfocusedContainerColor = SurfaceHigh
                     ),
@@ -274,14 +275,14 @@ fun CloudAndQrLinkSection(
                     onClick = { onLinkPin(pinDraft) },
                     enabled = pinDraft.length == 6,
                     colors = ButtonDefaults.buttonColors(
-                        containerColor = NeonGreenContainer,
-                        contentColor = NeonGreen,
+                        containerColor = accentContainer,
+                        contentColor = accent,
                         disabledContainerColor = SurfaceHigh,
                         disabledContentColor = TextTertiary
                     ),
                     border = BorderStroke(
                         1.dp,
-                        if (pinDraft.length == 6) NeonGreen else BorderSubtle
+                        if (pinDraft.length == 6) accent else BorderSubtle
                     ),
                     contentPadding = PaddingValues(horizontal = 16.dp, vertical = 14.dp),
                     modifier = Modifier
@@ -317,7 +318,7 @@ fun CloudAndQrLinkSection(
                 Icon(
                     imageVector = Icons.Rounded.AccountCircle,
                     contentDescription = null,
-                    tint = if (currentUser != null) NeonGreen else TextTertiary,
+                    tint = if (currentUser != null) accent else TextTertiary,
                     modifier = Modifier.size(22.dp)
                 )
                 Column(modifier = Modifier.weight(1f)) {
@@ -366,7 +367,7 @@ fun CloudAndQrLinkSection(
                         )
                     },
                     enabled = !isAuthLoading,
-                    border = BorderStroke(1.dp, NeonGreen.copy(alpha = 0.7f)),
+                    border = BorderStroke(1.dp, accent.copy(alpha = 0.7f)),
                     contentPadding = PaddingValues(horizontal = 12.dp, vertical = 10.dp),
                     modifier = Modifier
                         .heightIn(min = 48.dp)
@@ -375,18 +376,18 @@ fun CloudAndQrLinkSection(
                     if (isAuthLoading) {
                         CircularProgressIndicator(
                             strokeWidth = 2.dp,
-                            color = NeonGreen,
+                            color = accent,
                             modifier = Modifier.size(16.dp)
                         )
                     } else {
                         Icon(
                             imageVector = Icons.AutoMirrored.Rounded.Login,
                             contentDescription = null,
-                            tint = NeonGreen,
+                            tint = accent,
                             modifier = Modifier.size(16.dp)
                         )
                         Spacer(modifier = Modifier.width(6.dp))
-                        Text("Iniciar sesión", color = NeonGreen, maxLines = 1)
+                        Text("Iniciar sesión", color = accent, maxLines = 1)
                     }
                 }
             } else {

@@ -428,9 +428,11 @@ class VeloLinkViewModel(application: Application) : AndroidViewModel(application
     fun sendAllSettings() {
         viewModelScope.launch {
             val map = repository.stereoSettingsFlow.first().toConfigMap()
+            val isCloud = (connectionStatus.value as? ConnectionStatus.Connected)?.transport == com.example.model.TransportType.CLOUD
             var count = 0
             map.forEach { (k, v) ->
                 if (VeloLinkHub.enqueueSend(VeloProtocol.encodeConfig(k, v))) count++
+                if (isCloud) delay(120L)
             }
             val connected = connectionStatus.value is ConnectionStatus.Connected
             VeloLinkHub.setFeedback(

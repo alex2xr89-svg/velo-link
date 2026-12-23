@@ -24,8 +24,6 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.unit.dp
-import com.example.ui.theme.NeonGreen
-import com.example.ui.theme.OnNeonGreen
 import com.example.ui.theme.SurfaceHigh
 import com.example.ui.theme.TextPrimary
 import com.example.ui.theme.TextSecondary
@@ -47,7 +45,7 @@ fun AppUpdateDialog(
             Icon(
                 imageVector = Icons.Rounded.SystemUpdate,
                 contentDescription = null,
-                tint = NeonGreen,
+                tint = MaterialTheme.colorScheme.primary,
                 modifier = Modifier.size(28.dp)
             )
         },
@@ -66,7 +64,7 @@ fun AppUpdateDialog(
                 Text(
                     text = "v$currentVersionName  →  v${updateInfo.versionName}",
                     style = VeloMonoStyle,
-                    color = NeonGreen
+                    color = MaterialTheme.colorScheme.primary
                 )
                 if (updateInfo.notes.isNotBlank()) {
                     Text(
@@ -86,8 +84,8 @@ fun AppUpdateDialog(
             Button(
                 onClick = onDownload,
                 colors = ButtonDefaults.buttonColors(
-                    containerColor = NeonGreen,
-                    contentColor = OnNeonGreen
+                    containerColor = MaterialTheme.colorScheme.primary,
+                    contentColor = MaterialTheme.colorScheme.onPrimary
                 ),
                 modifier = Modifier
                     .heightIn(min = 48.dp)

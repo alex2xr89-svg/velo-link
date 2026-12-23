@@ -17,14 +17,12 @@ import androidx.compose.foundation.layout.WindowInsets
 import androidx.compose.foundation.layout.fillMaxHeight
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
-import androidx.compose.foundation.layout.navigationBars
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.safeDrawing
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.statusBarsPadding
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.layout.widthIn
-import androidx.compose.foundation.layout.windowInsetsPadding
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.outlined.Link
@@ -51,33 +49,33 @@ import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Brush
+import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.unit.dp
+import androidx.credentials.CredentialManager
 import androidx.lifecycle.Lifecycle
 import androidx.lifecycle.LifecycleEventObserver
 import androidx.lifecycle.compose.LocalLifecycleOwner
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import androidx.lifecycle.viewmodel.compose.viewModel
-import androidx.credentials.CredentialManager
 import com.example.cloud.GoogleAuthHelper
 import com.example.model.ConnectionStatus
 import com.example.model.TransportType
+import com.example.service.VeloLinkHub
 import com.example.ui.ConnectionPermissionsTab
 import com.example.ui.StereoSettingsTab
 import com.example.ui.VeloLinkViewModel
 import com.example.ui.components.AppUpdateDialog
 import com.example.ui.components.VeloStatusPill
-import com.example.update.AppUpdateChecker
 import com.example.ui.theme.BorderSubtle
-import com.example.ui.theme.NeonGreen
-import com.example.ui.theme.NeonGreenContainer
 import com.example.ui.theme.ObsidianBg
 import com.example.ui.theme.StatusError
 import com.example.ui.theme.StatusInfo
@@ -86,6 +84,7 @@ import com.example.ui.theme.StatusWarning
 import com.example.ui.theme.SurfaceLow
 import com.example.ui.theme.TextSecondary
 import com.example.ui.theme.VeloLinkTheme
+import com.example.update.AppUpdateChecker
 
 class MainActivity : ComponentActivity() {
     override fun onCreate(savedInstanceState: Bundle?) {
@@ -95,19 +94,32 @@ class MainActivity : ComponentActivity() {
             navigationBarStyle = SystemBarStyle.dark(Color.TRANSPARENT)
         )
         setContent {
-            VeloLinkTheme {
-                VeloLinkApp()
-            }
+            VeloLinkRoot()
         }
     }
 }
 
 @Composable
-private fun VeloLinkApp(viewModel: VeloLinkViewModel = viewModel()) {
+private fun VeloLinkRoot(viewModel: VeloLinkViewModel = viewModel()) {
+    val stereoSettings by viewModel.stereoSettings.collectAsStateWithLifecycle()
+    VeloLinkTheme(accentStyle = stereoSettings.accentStyle) {
+        VeloLinkApp(viewModel = viewModel)
+    }
+}
+
+@Composable
+private fun VeloLinkApp(viewModel: VeloLinkViewModel) {
     var selectedTab by rememberSaveable { mutableIntStateOf(0) }
+    var connectionResetTick by rememberSaveable { mutableIntStateOf(0) }
+    var stereoResetTick by rememberSaveable { mutableIntStateOf(0) }
+
     val connectionStatus by viewModel.connectionStatus.collectAsStateWithLifecycle()
     val syncFeedback by viewModel.syncFeedback.collectAsStateWithLifecycle()
+    val availableUpdate by viewModel.availableUpdate.collectAsStateWithLifecycle()
     val snackbarHostState = remember { SnackbarHostState() }
+
+    val accent = MaterialTheme.colorScheme.primary
+    val accentContainer = MaterialTheme.colorScheme.primaryContainer
 
     // Refresh permission and paired Bluetooth states whenever user returns from system settings
     val lifecycleOwner = LocalLifecycleOwner.current
@@ -121,9 +133,8 @@ private fun VeloLinkApp(viewModel: VeloLinkViewModel = viewModel()) {
         onDispose { lifecycleOwner.lifecycle.removeObserver(observer) }
     }
 
-    val context = androidx.compose.ui.platform.LocalContext.current
-    val scope = androidx.compose.runtime.rememberCoroutineScope()
-    val availableUpdate by viewModel.availableUpdate.collectAsStateWithLifecycle()
+    val context = LocalContext.current
+    val scope = rememberCoroutineScope()
     LaunchedEffect(Unit) {
         viewModel.checkForAppUpdate(manual = false)
         try {
@@ -146,7 +157,7 @@ private fun VeloLinkApp(viewModel: VeloLinkViewModel = viewModel()) {
             onDownload = {
                 val opened = AppUpdateChecker.openDownloadUrl(context, info)
                 if (!opened) {
-                    com.example.service.VeloLinkHub.setFeedback("No se pudo abrir el enlace de descarga")
+                    VeloLinkHub.setFeedback("No se pudo abrir el enlace de descarga")
                 }
                 viewModel.dismissUpdateDialog()
             },
@@ -162,10 +173,10 @@ private fun VeloLinkApp(viewModel: VeloLinkViewModel = viewModel()) {
 
     val (pillLabel, pillColor) = when (val st = connectionStatus) {
         is ConnectionStatus.Connected -> when (st.transport) {
-            TransportType.TCP -> "Wi-Fi" to NeonGreen
-            TransportType.RFCOMM -> "Bluetooth" to NeonGreen
+            TransportType.TCP -> "Wi-Fi" to accent
+            TransportType.RFCOMM -> "Bluetooth" to accent
             TransportType.CLOUD -> "Nube" to StatusInfo
-            TransportType.NONE -> "Enlazado" to NeonGreen
+            TransportType.NONE -> "Enlazado" to accent
         }
         is ConnectionStatus.Connecting -> "Conectando" to StatusWarning
         is ConnectionStatus.Discovering -> "Buscando" to StatusWarning
@@ -205,7 +216,9 @@ private fun VeloLinkApp(viewModel: VeloLinkViewModel = viewModel()) {
                     ) {
                         NavigationBarItem(
                             selected = selectedTab == 0,
-                            onClick = { selectedTab = 0 },
+                            onClick = {
+                                if (selectedTab == 0) connectionResetTick++ else selectedTab = 0
+                            },
                             icon = {
                                 Icon(
                                     imageVector = if (selectedTab == 0) Icons.Rounded.Link else Icons.Outlined.Link,
@@ -214,9 +227,9 @@ private fun VeloLinkApp(viewModel: VeloLinkViewModel = viewModel()) {
                             },
                             label = { Text(tabConnectionTitle, maxLines = 1) },
                             colors = NavigationBarItemDefaults.colors(
-                                selectedIconColor = NeonGreen,
-                                selectedTextColor = NeonGreen,
-                                indicatorColor = NeonGreenContainer,
+                                selectedIconColor = accent,
+                                selectedTextColor = accent,
+                                indicatorColor = accentContainer,
                                 unselectedIconColor = TextSecondary,
                                 unselectedTextColor = TextSecondary
                             ),
@@ -224,7 +237,9 @@ private fun VeloLinkApp(viewModel: VeloLinkViewModel = viewModel()) {
                         )
                         NavigationBarItem(
                             selected = selectedTab == 1,
-                            onClick = { selectedTab = 1 },
+                            onClick = {
+                                if (selectedTab == 1) stereoResetTick++ else selectedTab = 1
+                            },
                             icon = {
                                 Icon(
                                     imageVector = if (selectedTab == 1) Icons.Rounded.Tune else Icons.Outlined.Tune,
@@ -233,9 +248,9 @@ private fun VeloLinkApp(viewModel: VeloLinkViewModel = viewModel()) {
                             },
                             label = { Text(tabSettingsTitle, maxLines = 1) },
                             colors = NavigationBarItemDefaults.colors(
-                                selectedIconColor = NeonGreen,
-                                selectedTextColor = NeonGreen,
-                                indicatorColor = NeonGreenContainer,
+                                selectedIconColor = accent,
+                                selectedTextColor = accent,
+                                indicatorColor = accentContainer,
                                 unselectedIconColor = TextSecondary,
                                 unselectedTextColor = TextSecondary
                             ),
@@ -256,7 +271,9 @@ private fun VeloLinkApp(viewModel: VeloLinkViewModel = viewModel()) {
                         Spacer(modifier = Modifier.size(16.dp))
                         NavigationRailItem(
                             selected = selectedTab == 0,
-                            onClick = { selectedTab = 0 },
+                            onClick = {
+                                if (selectedTab == 0) connectionResetTick++ else selectedTab = 0
+                            },
                             icon = {
                                 Icon(
                                     imageVector = if (selectedTab == 0) Icons.Rounded.Link else Icons.Outlined.Link,
@@ -265,9 +282,9 @@ private fun VeloLinkApp(viewModel: VeloLinkViewModel = viewModel()) {
                             },
                             label = { Text("Conexión") },
                             colors = NavigationRailItemDefaults.colors(
-                                selectedIconColor = NeonGreen,
-                                selectedTextColor = NeonGreen,
-                                indicatorColor = NeonGreenContainer,
+                                selectedIconColor = accent,
+                                selectedTextColor = accent,
+                                indicatorColor = accentContainer,
                                 unselectedIconColor = TextSecondary,
                                 unselectedTextColor = TextSecondary
                             ),
@@ -275,7 +292,9 @@ private fun VeloLinkApp(viewModel: VeloLinkViewModel = viewModel()) {
                         )
                         NavigationRailItem(
                             selected = selectedTab == 1,
-                            onClick = { selectedTab = 1 },
+                            onClick = {
+                                if (selectedTab == 1) stereoResetTick++ else selectedTab = 1
+                            },
                             icon = {
                                 Icon(
                                     imageVector = if (selectedTab == 1) Icons.Rounded.Tune else Icons.Outlined.Tune,
@@ -284,9 +303,9 @@ private fun VeloLinkApp(viewModel: VeloLinkViewModel = viewModel()) {
                             },
                             label = { Text("Estéreo") },
                             colors = NavigationRailItemDefaults.colors(
-                                selectedIconColor = NeonGreen,
-                                selectedTextColor = NeonGreen,
-                                indicatorColor = NeonGreenContainer,
+                                selectedIconColor = accent,
+                                selectedTextColor = accent,
+                                indicatorColor = accentContainer,
                                 unselectedIconColor = TextSecondary,
                                 unselectedTextColor = TextSecondary
                             ),
@@ -302,7 +321,7 @@ private fun VeloLinkApp(viewModel: VeloLinkViewModel = viewModel()) {
                         .background(
                             Brush.verticalGradient(
                                 colors = listOf(
-                                    NeonGreen.copy(alpha = 0.08f),
+                                    accent.copy(alpha = 0.09f),
                                     ObsidianBg,
                                     ObsidianBg
                                 ),
@@ -310,7 +329,7 @@ private fun VeloLinkApp(viewModel: VeloLinkViewModel = viewModel()) {
                             )
                         )
                 ) {
-                    // Clean companion header (no dashboard visual cards)
+                    // Clean companion header
                     Column(
                         modifier = Modifier
                             .fillMaxWidth()
@@ -330,7 +349,7 @@ private fun VeloLinkApp(viewModel: VeloLinkViewModel = viewModel()) {
                                     modifier = Modifier
                                         .size(10.dp)
                                         .clip(RoundedCornerShape(3.dp))
-                                        .background(NeonGreen)
+                                        .background(accent)
                                 )
                                 Spacer(modifier = Modifier.width(10.dp))
                                 Column {
@@ -370,11 +389,13 @@ private fun VeloLinkApp(viewModel: VeloLinkViewModel = viewModel()) {
                             if (selectedTab == 0) {
                                 ConnectionPermissionsTab(
                                     viewModel = viewModel,
+                                    resetTick = connectionResetTick,
                                     contentPadding = innerPadding
                                 )
                             } else {
                                 StereoSettingsTab(
                                     viewModel = viewModel,
+                                    resetTick = stereoResetTick,
                                     contentPadding = innerPadding
                                 )
                             }

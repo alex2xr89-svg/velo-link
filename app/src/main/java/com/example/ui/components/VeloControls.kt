@@ -1,5 +1,6 @@
 package com.example.ui.components
 
+import androidx.activity.compose.BackHandler
 import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
@@ -15,14 +16,19 @@ import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.automirrored.rounded.ArrowBack
+import androidx.compose.material.icons.automirrored.rounded.KeyboardArrowRight
 import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Icon
+import androidx.compose.material3.IconButton
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Slider
 import androidx.compose.material3.SliderDefaults
@@ -43,14 +49,161 @@ import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import com.example.model.ConfigOption
 import com.example.ui.theme.BorderSubtle
-import com.example.ui.theme.NeonGreen
-import com.example.ui.theme.NeonGreenContainer
-import com.example.ui.theme.OnNeonGreen
 import com.example.ui.theme.SurfaceHigh
 import com.example.ui.theme.SurfaceLow
 import com.example.ui.theme.TextSecondary
 import com.example.ui.theme.TextTertiary
 import com.example.ui.theme.VeloMonoStyle
+
+@Composable
+fun VeloSubScreenHeader(
+    title: String,
+    subtitle: String? = null,
+    onBack: () -> Unit,
+    testTag: String = "subscreen_back_button"
+) {
+    BackHandler(onBack = onBack)
+    Row(
+        modifier = Modifier
+            .fillMaxWidth()
+            .padding(bottom = 4.dp),
+        verticalAlignment = Alignment.CenterVertically
+    ) {
+        IconButton(
+            onClick = onBack,
+            modifier = Modifier
+                .clip(CircleShape)
+                .background(SurfaceLow)
+                .border(1.dp, BorderSubtle, CircleShape)
+                .testTag(testTag)
+        ) {
+            Icon(
+                imageVector = Icons.AutoMirrored.Rounded.ArrowBack,
+                contentDescription = "Volver al menú",
+                tint = MaterialTheme.colorScheme.primary
+            )
+        }
+        Spacer(modifier = Modifier.width(12.dp))
+        Column(modifier = Modifier.weight(1f)) {
+            Text(
+                text = title,
+                style = MaterialTheme.typography.titleLarge,
+                color = MaterialTheme.colorScheme.onBackground,
+                maxLines = 1,
+                overflow = TextOverflow.Ellipsis
+            )
+            if (!subtitle.isNullOrBlank()) {
+                Text(
+                    text = subtitle,
+                    style = MaterialTheme.typography.bodySmall,
+                    color = TextSecondary,
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis
+                )
+            }
+        }
+    }
+}
+
+@Composable
+fun VeloMenuSectionCard(
+    title: String,
+    subtitle: String,
+    icon: ImageVector,
+    onClick: () -> Unit,
+    testTag: String,
+    badgeText: String? = null,
+    swatchPreview: Color? = null
+) {
+    val accent = MaterialTheme.colorScheme.primary
+    val accentContainer = MaterialTheme.colorScheme.primaryContainer
+
+    Surface(
+        modifier = Modifier
+            .fillMaxWidth()
+            .clip(RoundedCornerShape(16.dp))
+            .clickable(onClick = onClick)
+            .testTag(testTag),
+        shape = RoundedCornerShape(16.dp),
+        color = SurfaceLow,
+        border = BorderStroke(1.dp, BorderSubtle)
+    ) {
+        Row(
+            modifier = Modifier
+                .fillMaxWidth()
+                .heightIn(min = 68.dp)
+                .padding(horizontal = 16.dp, vertical = 14.dp),
+            verticalAlignment = Alignment.CenterVertically
+        ) {
+            Box(
+                modifier = Modifier
+                    .size(42.dp)
+                    .clip(RoundedCornerShape(12.dp))
+                    .background(accentContainer)
+                    .border(1.dp, accent.copy(alpha = 0.35f), RoundedCornerShape(12.dp)),
+                contentAlignment = Alignment.Center
+            ) {
+                Icon(
+                    imageVector = icon,
+                    contentDescription = null,
+                    tint = accent,
+                    modifier = Modifier.size(22.dp)
+                )
+            }
+            Spacer(modifier = Modifier.width(14.dp))
+            Column(modifier = Modifier.weight(1f)) {
+                Text(
+                    text = title,
+                    style = MaterialTheme.typography.titleMedium,
+                    color = MaterialTheme.colorScheme.onSurface,
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis
+                )
+                Spacer(modifier = Modifier.height(2.dp))
+                Text(
+                    text = subtitle,
+                    style = MaterialTheme.typography.bodySmall,
+                    color = TextSecondary,
+                    maxLines = 2,
+                    overflow = TextOverflow.Ellipsis
+                )
+            }
+            Spacer(modifier = Modifier.width(8.dp))
+            if (swatchPreview != null) {
+                Box(
+                    modifier = Modifier
+                        .size(16.dp)
+                        .clip(CircleShape)
+                        .background(swatchPreview)
+                        .border(1.dp, Color.White.copy(alpha = 0.3f), CircleShape)
+                )
+                Spacer(modifier = Modifier.width(8.dp))
+            }
+            if (!badgeText.isNullOrBlank()) {
+                Surface(
+                    shape = RoundedCornerShape(50),
+                    color = SurfaceHigh,
+                    border = BorderStroke(1.dp, BorderSubtle)
+                ) {
+                    Text(
+                        text = badgeText,
+                        style = VeloMonoStyle,
+                        color = TextSecondary,
+                        maxLines = 1,
+                        modifier = Modifier.padding(horizontal = 8.dp, vertical = 3.dp)
+                    )
+                }
+                Spacer(modifier = Modifier.width(4.dp))
+            }
+            Icon(
+                imageVector = Icons.AutoMirrored.Rounded.KeyboardArrowRight,
+                contentDescription = "Abrir $title",
+                tint = TextTertiary,
+                modifier = Modifier.size(22.dp)
+            )
+        }
+    }
+}
 
 @Composable
 fun VeloSection(
@@ -59,6 +212,7 @@ fun VeloSection(
     tag: String? = null,
     content: @Composable ColumnScope.() -> Unit
 ) {
+    val accent = MaterialTheme.colorScheme.primary
     Column(modifier = Modifier.fillMaxWidth()) {
         Row(
             modifier = Modifier
@@ -72,7 +226,7 @@ fun VeloSection(
                     Icon(
                         imageVector = icon,
                         contentDescription = null,
-                        tint = NeonGreen,
+                        tint = accent,
                         modifier = Modifier.size(16.dp)
                     )
                     Spacer(modifier = Modifier.width(8.dp))
@@ -123,6 +277,9 @@ fun VeloSwitchRow(
     enabled: Boolean = true,
     monoKey: String? = null
 ) {
+    val accent = MaterialTheme.colorScheme.primary
+    val onAccent = MaterialTheme.colorScheme.onPrimary
+
     Row(
         modifier = Modifier
             .fillMaxWidth()
@@ -134,7 +291,7 @@ fun VeloSwitchRow(
             Icon(
                 imageVector = icon,
                 contentDescription = null,
-                tint = if (checked) NeonGreen else TextSecondary,
+                tint = if (checked) accent else TextSecondary,
                 modifier = Modifier.size(20.dp)
             )
             Spacer(modifier = Modifier.width(14.dp))
@@ -177,9 +334,9 @@ fun VeloSwitchRow(
             enabled = enabled,
             modifier = Modifier.testTag(testTag),
             colors = SwitchDefaults.colors(
-                checkedThumbColor = OnNeonGreen,
-                checkedTrackColor = NeonGreen,
-                checkedBorderColor = NeonGreen,
+                checkedThumbColor = onAccent,
+                checkedTrackColor = accent,
+                checkedBorderColor = accent,
                 uncheckedThumbColor = TextSecondary,
                 uncheckedTrackColor = SurfaceHigh,
                 uncheckedBorderColor = BorderSubtle
@@ -200,6 +357,9 @@ fun VeloSliderRow(
     steps: Int = 0,
     monoKey: String? = null
 ) {
+    val accent = MaterialTheme.colorScheme.primary
+    val onAccent = MaterialTheme.colorScheme.onPrimary
+
     Column(
         modifier = Modifier
             .fillMaxWidth()
@@ -230,7 +390,7 @@ fun VeloSliderRow(
             Text(
                 text = valueText,
                 style = VeloMonoStyle.copy(fontWeight = FontWeight.SemiBold),
-                color = NeonGreen
+                color = accent
             )
         }
         Slider(
@@ -243,10 +403,10 @@ fun VeloSliderRow(
                 .fillMaxWidth()
                 .testTag(testTag),
             colors = SliderDefaults.colors(
-                thumbColor = NeonGreen,
-                activeTrackColor = NeonGreen,
+                thumbColor = accent,
+                activeTrackColor = accent,
                 inactiveTrackColor = SurfaceHigh,
-                activeTickColor = OnNeonGreen,
+                activeTickColor = onAccent,
                 inactiveTickColor = BorderSubtle
             )
         )
@@ -328,9 +488,10 @@ fun VeloOptionChip(
     onClick: () -> Unit,
     testTag: String
 ) {
-    val bgColor = if (selected) NeonGreenContainer else SurfaceHigh
-    val borderColor = if (selected) NeonGreen else BorderSubtle
-    val textColor = if (selected) NeonGreen else MaterialTheme.colorScheme.onSurface
+    val activeColor = option.swatch ?: MaterialTheme.colorScheme.primary
+    val bgColor = if (selected) activeColor.copy(alpha = 0.20f) else SurfaceHigh
+    val borderColor = if (selected) activeColor else BorderSubtle
+    val textColor = if (selected) activeColor else MaterialTheme.colorScheme.onSurface
 
     Box(
         modifier = Modifier
@@ -355,7 +516,7 @@ fun VeloOptionChip(
                         .background(option.swatch)
                         .border(
                             1.dp,
-                            if (option.swatch == Color(0xFFF4F6F5)) Color(0xFF475569) else Color.White.copy(alpha = 0.2f),
+                            if (option.swatch == Color(0xFFF4F6F5)) Color(0xFF475569) else Color.White.copy(alpha = 0.25f),
                             CircleShape
                         )
                 )

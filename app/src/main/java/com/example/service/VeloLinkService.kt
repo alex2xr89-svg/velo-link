@@ -505,7 +505,7 @@ class VeloLinkService : Service() {
                     val key = json.optString("k", "")
                     val value = json.optString("v", "")
                     if (key.isNotBlank()) {
-                        cloudSettingSeq += 1L
+                        cloudSettingSeq = maxOf(cloudSettingSeq + 1L, now)
                         publishCloudField(
                             "setting",
                             CloudPayloadBuilder.buildSettingMap(

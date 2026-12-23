@@ -30,8 +30,8 @@ import androidx.lifecycle.LifecycleEventObserver
 import androidx.lifecycle.compose.LocalLifecycleOwner
 import com.example.routing.LatLon
 import com.example.routing.PlannedRouteOption
+import androidx.compose.material3.MaterialTheme
 import com.example.ui.theme.BorderSubtle
-import com.example.ui.theme.NeonGreen
 import com.example.ui.theme.StatusInfo
 import com.example.ui.theme.SurfaceHigh
 import org.osmdroid.config.Configuration
@@ -96,8 +96,10 @@ fun OsmdroidRouteMap(
     val originDrawable = remember(context) {
         createDotMarkerDrawable(context, StatusInfo.toArgb(), AndroidColor.BLACK)
     }
-    val destinationDrawable = remember(context) {
-        createDotMarkerDrawable(context, NeonGreen.toArgb(), AndroidColor.BLACK)
+    val accentColor = MaterialTheme.colorScheme.primary
+    val accentArgb = accentColor.toArgb()
+    val destinationDrawable = remember(context, accentArgb) {
+        createDotMarkerDrawable(context, accentArgb, AndroidColor.BLACK)
     }
 
     val mapView = remember(context) {
@@ -142,12 +144,8 @@ fun OsmdroidRouteMap(
         }
     }
 
-    val renderKey = remember(routes, selectedRouteIndex, origin, destination) {
-        Triple(
-            routes.joinToString("|") { "${it.index}:${it.encodedPolyline.hashCode()}" },
-            selectedRouteIndex,
-            "${origin?.lat},${origin?.lon}|${destination?.lat},${destination?.lon}"
-        )
+    val renderKey = remember(routes, selectedRouteIndex, origin, destination, accentArgb) {
+        "${routes.joinToString("|") { "${it.index}:${it.encodedPolyline.hashCode()}" }}|$selectedRouteIndex|${origin?.lat},${origin?.lon}|${destination?.lat},${destination?.lon}|$accentArgb"
     }
 
     Box(
@@ -211,7 +209,7 @@ fun OsmdroidRouteMap(
                     val mainLine = Polyline(view).apply {
                         setPoints(geoPoints)
                         outlinePaint.apply {
-                            color = NeonGreen.toArgb()
+                            color = accentArgb
                             strokeWidth = 6f * density
                             strokeCap = Paint.Cap.ROUND
                             strokeJoin = Paint.Join.ROUND

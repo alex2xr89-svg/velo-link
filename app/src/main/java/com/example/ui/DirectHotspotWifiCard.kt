@@ -111,6 +111,12 @@ fun DirectHotspotWifiCard(
                     accent,
                     "Conectado a \"${peerWifiState.ssid}\" · ${peerWifiState.gatewayIp ?: "gateway"}:${VeloConstants.TCP_PORT}"
                 )
+            } else if (!peerWifiState.socketError.isNullOrBlank()) {
+                Triple(
+                    "Error TCP",
+                    StatusError,
+                    "Wi-Fi enlazado a \"${peerWifiState.ssid}\", pero falló TCP:\n${peerWifiState.socketError}"
+                )
             } else {
                 Triple(
                     "Sin cortar datos",
@@ -190,10 +196,17 @@ fun DirectHotspotWifiCard(
                 )
             }
 
+            val hasSocketError = peerWifiState is PeerWifiState.Connected &&
+                !peerWifiState.socketConnected &&
+                !peerWifiState.socketError.isNullOrBlank()
             Text(
                 text = statusDetail,
                 style = MaterialTheme.typography.bodySmall,
-                color = if (peerWifiState is PeerWifiState.Error || peerWifiState is PeerWifiState.Unsupported) {
+                color = if (
+                    peerWifiState is PeerWifiState.Error ||
+                    peerWifiState is PeerWifiState.Unsupported ||
+                    hasSocketError
+                ) {
                     StatusError
                 } else {
                     TextSecondary

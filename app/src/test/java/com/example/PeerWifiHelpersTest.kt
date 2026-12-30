@@ -124,4 +124,33 @@ class PeerWifiHelpersTest {
             )
         )
     }
+
+    @Test
+    fun `buildCandidateHosts tries gateway before distinct manual ip`() {
+        assertEquals(
+            listOf("192.168.43.1", "192.168.43.25"),
+            PeerWifiGatewayResolver.buildCandidateHosts("192.168.43.1", "192.168.43.25")
+        )
+        assertEquals(
+            listOf("192.168.43.1"),
+            PeerWifiGatewayResolver.buildCandidateHosts("192.168.43.1", "192.168.43.1")
+        )
+        assertEquals(
+            listOf("192.168.43.1"),
+            PeerWifiGatewayResolver.buildCandidateHosts("192.168.43.1", "  ")
+        )
+        assertEquals(
+            listOf("192.168.43.25"),
+            PeerWifiGatewayResolver.buildCandidateHosts(null, "192.168.43.25")
+        )
+    }
+
+    @Test
+    fun `formatSocketError includes host port class name and message`() {
+        val err = java.net.ConnectException("failed to connect (ECONNREFUSED)")
+        assertEquals(
+            "192.168.43.1:47471 → ConnectException: failed to connect (ECONNREFUSED)",
+            PeerWifiGatewayResolver.formatSocketError("192.168.43.1", 47471, err)
+        )
+    }
 }

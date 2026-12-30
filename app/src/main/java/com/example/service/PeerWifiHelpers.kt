@@ -10,7 +10,8 @@ sealed interface PeerWifiState {
     data class Connected(
         val ssid: String,
         val gatewayIp: String? = null,
-        val socketConnected: Boolean = false
+        val socketConnected: Boolean = false,
+        val socketError: String? = null
     ) : PeerWifiState
     data class Error(val message: String) : PeerWifiState
     data class Unsupported(val message: String) : PeerWifiState
@@ -115,6 +116,28 @@ object PeerWifiGatewayResolver {
         }
 
         return null
+    }
+
+    /**
+     * Builds the ordered list of target hosts to try over peerWifiNetwork:
+     * 1) hotspot gateway first (dhcpServerAddress / route / `<a.b.c>.1`)
+     * 2) user-configured manual stereo IP second, only if non-blank and distinct
+     */
+    fun buildCandidateHosts(gatewayIp: String?, manualWifiIp: String?): List<String> {
+        val result = mutableListOf<String>()
+        val gw = gatewayIp?.trim().orEmpty()
+        val manual = manualWifiIp?.trim().orEmpty()
+        if (gw.isNotEmpty()) result.add(gw)
+        if (manual.isNotEmpty() && manual != gw) result.add(manual)
+        return result
+    }
+
+    /**
+     * Formats a socket connection error with exact IP:port, exception simpleName, and message.
+     */
+    fun formatSocketError(host: String, port: Int, error: Throwable): String {
+        val detail = error.message?.trim().takeUnless { it.isNullOrEmpty() } ?: "sin detalle"
+        return "$host:$port → ${error.javaClass.simpleName}: $detail"
     }
 
     fun resolveGatewayFromLinkProperties(

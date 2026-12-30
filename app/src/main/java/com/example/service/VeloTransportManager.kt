@@ -61,6 +61,8 @@ class VeloTransportManager(
     private var peerWifiSsid: String? = null
     @Volatile
     private var peerWifiGatewayIp: String? = null
+    @Volatile
+    private var peerManualWifiIp: String? = null
     private var peerTcpConnectJob: Job? = null
     private val peerWifiLock = Any()
 
@@ -88,7 +90,11 @@ class VeloTransportManager(
     val currentPeerWifiGateway: String?
         get() = peerWifiGatewayIp
 
-    fun connectPeerWifi(ssid: String, passphrase: String) {
+    fun updatePeerManualWifiIp(manualWifiIp: String?) {
+        peerManualWifiIp = manualWifiIp?.trim()?.takeIf { it.isNotEmpty() }
+    }
+
+    fun connectPeerWifi(ssid: String, passphrase: String, manualWifiIp: String? = null) {
         if (Build.VERSION.SDK_INT < Build.VERSION_CODES.Q) {
             val msg = "La conexión Wi-Fi sin cortar datos requiere Android 10 o superior."
             VeloLinkHub.setPeerWifiState(PeerWifiState.Unsupported(msg))
@@ -117,6 +123,7 @@ class VeloTransportManager(
         intentionalClose = false
         peerWifiSsid = validated.ssid
         peerWifiGatewayIp = null
+        peerManualWifiIp = manualWifiIp?.trim()?.takeIf { it.isNotEmpty() }
         VeloLinkHub.setPeerWifiGatewayIp(null)
         VeloLinkHub.setPeerWifiState(PeerWifiState.Connecting(validated.ssid))
         VeloLinkHub.setFeedback("Conectando al hotspot \"${validated.ssid}\" sin cortar datos…")
@@ -231,51 +238,74 @@ class VeloTransportManager(
             gatewayToUse = peerWifiGatewayIp
         }
         VeloLinkHub.setPeerWifiGatewayIp(gatewayToUse)
+        val previousError = (VeloLinkHub.peerWifiState.value as? PeerWifiState.Connected)?.socketError
         VeloLinkHub.setPeerWifiState(
             PeerWifiState.Connected(
                 ssid = ssid,
                 gatewayIp = gatewayToUse,
-                socketConnected = isTcpConnected
+                socketConnected = isTcpConnected,
+                socketError = if (isTcpConnected || gatewayChanged) null else previousError
             )
         )
 
-        if (gatewayToUse != null && (!isTcpConnected || gatewayChanged)) {
+        val hasCandidate = !gatewayToUse.isNullOrBlank() || !peerManualWifiIp.isNullOrBlank()
+        if (hasCandidate && (!isTcpConnected || gatewayChanged)) {
             triggerPeerTcpConnect(gatewayToUse, ssid, gatewayChanged)
         }
     }
 
-    private fun triggerPeerTcpConnect(gatewayIp: String, ssid: String, gatewayChanged: Boolean) {
+    private fun triggerPeerTcpConnect(gatewayIp: String?, ssid: String, gatewayChanged: Boolean) {
         if (peerTcpConnectJob?.isActive == true && !gatewayChanged && !intentionalClose) {
             return
         }
         peerTcpConnectJob?.cancel()
         peerTcpConnectJob = scope.launch(Dispatchers.IO) {
             val activeNetwork = peerWifiNetwork ?: return@launch
-            val connected = connectTcp(
-                host = gatewayIp,
-                port = VeloConstants.TCP_PORT,
-                specificNetwork = activeNetwork,
-                notifyDisconnectedOnFailure = false
-            )
-            if (connected) {
+            val candidates = PeerWifiGatewayResolver.buildCandidateHosts(gatewayIp, peerManualWifiIp)
+            if (candidates.isEmpty()) return@launch
+
+            val errors = mutableListOf<String>()
+            var connectedHost: String? = null
+            for (candidateHost in candidates) {
+                if (peerWifiNetwork !== activeNetwork || intentionalClose) break
+                var attemptError: String? = null
+                val connected = connectTcp(
+                    host = candidateHost,
+                    port = VeloConstants.TCP_PORT,
+                    specificNetwork = activeNetwork,
+                    notifyDisconnectedOnFailure = false,
+                    onErrorDetail = { err -> attemptError = err }
+                )
+                if (connected) {
+                    connectedHost = candidateHost
+                    break
+                } else if (attemptError != null) {
+                    errors.add(attemptError!!)
+                }
+            }
+
+            if (connectedHost != null) {
                 VeloLinkHub.setPeerWifiState(
                     PeerWifiState.Connected(
                         ssid = ssid,
-                        gatewayIp = gatewayIp,
-                        socketConnected = true
+                        gatewayIp = connectedHost,
+                        socketConnected = true,
+                        socketError = null
                     )
                 )
             } else if (peerWifiNetwork != null && !intentionalClose) {
+                val combinedError = errors.joinToString("\n").ifBlank {
+                    "No se pudo conectar por TCP ${VeloConstants.TCP_PORT}"
+                }
                 VeloLinkHub.setPeerWifiState(
                     PeerWifiState.Connected(
                         ssid = ssid,
-                        gatewayIp = gatewayIp,
-                        socketConnected = false
+                        gatewayIp = gatewayIp ?: candidates.firstOrNull(),
+                        socketConnected = false,
+                        socketError = combinedError
                     )
                 )
-                VeloLinkHub.setFeedback(
-                    "Wi-Fi conectado a \"$ssid\" ($gatewayIp), esperando puerto ${VeloConstants.TCP_PORT} en Velo…"
-                )
+                VeloLinkHub.setFeedback("Error TCP en \"$ssid\": $combinedError")
             }
         }
     }
@@ -404,7 +434,8 @@ class VeloTransportManager(
         host: String,
         port: Int = VeloConstants.TCP_PORT,
         specificNetwork: Network? = peerWifiNetwork,
-        notifyDisconnectedOnFailure: Boolean = true
+        notifyDisconnectedOnFailure: Boolean = true,
+        onErrorDetail: ((String) -> Unit)? = null
     ): Boolean {
         val cleanHost = host.trim()
         if (cleanHost.isEmpty()) return false
@@ -416,7 +447,9 @@ class VeloTransportManager(
                 // Route only Velo Link's TCP socket over peerWifiNetwork when available
                 // without binding the whole app process (keeps 4G/5G alive for all other apps).
                 val socket = if (specificNetwork != null) {
-                    specificNetwork.socketFactory.createSocket()
+                    specificNetwork.socketFactory.createSocket().also { created ->
+                        runCatching { specificNetwork.bindSocket(created) }
+                    }
                 } else {
                     Socket()
                 }
@@ -437,7 +470,8 @@ class VeloTransportManager(
                         PeerWifiState.Connected(
                             ssid = ssid,
                             gatewayIp = cleanHost,
-                            socketConnected = true
+                            socketConnected = true,
+                            socketError = null
                         )
                     )
                 }
@@ -447,18 +481,21 @@ class VeloTransportManager(
                 true
             } catch (e: Exception) {
                 closeTcpSocket(intentional = true)
+                val exactError = PeerWifiGatewayResolver.formatSocketError(cleanHost, port, e)
+                onErrorDetail?.invoke(exactError)
                 val ssid = peerWifiSsid
                 if (peerWifiNetwork != null && !ssid.isNullOrBlank()) {
                     VeloLinkHub.setPeerWifiState(
                         PeerWifiState.Connected(
                             ssid = ssid,
                             gatewayIp = peerWifiGatewayIp ?: cleanHost,
-                            socketConnected = false
+                            socketConnected = false,
+                            socketError = exactError
                         )
                     )
                 }
                 if (notifyDisconnectedOnFailure && !isBtConnected) {
-                    onDisconnected(e.localizedMessage ?: "No se pudo conectar por Wi-Fi TCP")
+                    onDisconnected(exactError)
                 }
                 false
             }
@@ -664,6 +701,6 @@ class VeloTransportManager(
 
     companion object {
         private const val PEER_WIFI_TIMEOUT_MS = 30_000
-        private const val TCP_CONNECT_TIMEOUT_MS = 4_500
+        private const val TCP_CONNECT_TIMEOUT_MS = 4_000
     }
 }

@@ -275,7 +275,7 @@ class VeloLinkService : Service() {
                     val cfg = repository.linkConfigFlow.first()
                     currentConfig = cfg
                     val passphrase = hotspotCredentialStore.loadPassphrase()
-                    transport.connectPeerWifi(cfg.hotspotSsid, passphrase)
+                    transport.connectPeerWifi(cfg.hotspotSsid, passphrase, cfg.manualWifiIp)
                 }
             }
             ACTION_JOIN_CLOUD -> {
@@ -386,6 +386,7 @@ class VeloLinkService : Service() {
             repository.linkConfigFlow.collectLatest { cfg ->
                 val prevGps = currentConfig.sendGps
                 currentConfig = cfg
+                transport.updatePeerManualWifiIp(cfg.manualWifiIp)
                 if (cfg.sendGps && !prevGps) {
                     startLocationUpdates()
                 } else if (!cfg.sendGps && prevGps) {

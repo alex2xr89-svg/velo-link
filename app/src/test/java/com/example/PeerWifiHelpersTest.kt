@@ -153,4 +153,26 @@ class PeerWifiHelpersTest {
             PeerWifiGatewayResolver.formatSocketError("192.168.43.1", 47471, err)
         )
     }
+
+    @Test
+    fun `deduceBroadcastFromLocalIpv4 and buildBeaconTargets produce gateway and subnet broadcast`() {
+        assertEquals(
+            "192.168.43.255",
+            PeerWifiGatewayResolver.deduceBroadcastFromLocalIpv4("192.168.43.179")
+        )
+        assertNull(PeerWifiGatewayResolver.deduceBroadcastFromLocalIpv4("8.8.8.8"))
+
+        assertEquals(
+            listOf("192.168.43.1", "192.168.43.255"),
+            PeerWifiGatewayResolver.buildBeaconTargets("192.168.43.1", "192.168.43.179")
+        )
+        assertEquals(
+            listOf("192.168.43.255"),
+            PeerWifiGatewayResolver.buildBeaconTargets(null, "192.168.43.179")
+        )
+        assertEquals(
+            """{"t":"velo_hello","port":47471}""",
+            PeerWifiGatewayResolver.buildHelloBeaconJson(47471)
+        )
+    }
 }

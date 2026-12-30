@@ -11,7 +11,9 @@ sealed interface PeerWifiState {
         val ssid: String,
         val gatewayIp: String? = null,
         val socketConnected: Boolean = false,
-        val socketError: String? = null
+        val socketError: String? = null,
+        val localIp: String? = null,
+        val waitingReverseLink: Boolean = false
     ) : PeerWifiState
     data class Error(val message: String) : PeerWifiState
     data class Unsupported(val message: String) : PeerWifiState
@@ -138,6 +140,44 @@ object PeerWifiGatewayResolver {
     fun formatSocketError(host: String, port: Int, error: Throwable): String {
         val detail = error.message?.trim().takeUnless { it.isNullOrEmpty() } ?: "sin detalle"
         return "$host:$port → ${error.javaClass.simpleName}: $detail"
+    }
+
+    /**
+     * Deduces the directed subnet broadcast `<a.b.c>.255` from a private IPv4 address.
+     */
+    fun deduceBroadcastFromLocalIpv4(ipv4: String?): String? {
+        val octets = parseIpv4Octets(ipv4) ?: return null
+        if (!isPrivateIpv4(ipv4)) return null
+        return "${octets[0]}.${octets[1]}.${octets[2]}.255"
+    }
+
+    /**
+     * Builds the exact UDP discovery beacon targets: `gateway` and `<a.b.c>.255`.
+     */
+    fun buildBeaconTargets(gatewayIp: String?, localIpv4: String?): List<String> {
+        val targets = linkedSetOf<String>()
+        val gw = normalizeIpv4(gatewayIp)
+        if (gw != null && isPrivateIpv4(gw)) {
+            targets.add(gw)
+        }
+        val bcast = deduceBroadcastFromLocalIpv4(localIpv4)
+            ?: deduceBroadcastFromLocalIpv4(gw)
+        if (bcast != null) {
+            targets.add(bcast)
+        }
+        return targets.toList()
+    }
+
+    /**
+     * Builds the compact JSON hello datagram sent to UDP port 47472.
+     */
+    fun buildHelloBeaconJson(port: Int = 47471): String = """{"t":"velo_hello","port":$port}"""
+
+    fun extractLocalIpv4FromLinkProperties(linkProperties: LinkProperties?): String? {
+        if (linkProperties == null) return null
+        val ipv4s = linkProperties.linkAddresses
+            .mapNotNull { (it.address as? Inet4Address)?.hostAddress }
+        return ipv4s.firstOrNull { isPrivateIpv4(it) } ?: ipv4s.firstOrNull()
     }
 
     fun resolveGatewayFromLinkProperties(

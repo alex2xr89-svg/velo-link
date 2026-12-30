@@ -107,9 +107,16 @@ fun DirectHotspotWifiCard(
         is PeerWifiState.Connected -> {
             if (peerWifiState.socketConnected) {
                 Triple(
-                    "Sin cortar datos",
+                    "Conectado",
                     accent,
-                    "Conectado a \"${peerWifiState.ssid}\" · ${peerWifiState.gatewayIp ?: "gateway"}:${VeloConstants.TCP_PORT}"
+                    "Conectado (Wi-Fi directo) · ${peerWifiState.gatewayIp ?: "estéreo"}:${VeloConstants.TCP_PORT}"
+                )
+            } else if (peerWifiState.waitingReverseLink) {
+                val ipLabel = peerWifiState.localIp ?: peerWifiState.gatewayIp ?: "IP local"
+                Triple(
+                    "Sin cortar datos",
+                    StatusWarning,
+                    "Wi-Fi enlazado ($ipLabel) · esperando enlace con el estéreo…"
                 )
             } else if (!peerWifiState.socketError.isNullOrBlank()) {
                 Triple(
@@ -121,8 +128,8 @@ fun DirectHotspotWifiCard(
                 Triple(
                     "Sin cortar datos",
                     StatusWarning,
-                    if (peerWifiState.gatewayIp != null) {
-                        "Wi-Fi enlazado (${peerWifiState.gatewayIp}) · conectando TCP ${VeloConstants.TCP_PORT}…"
+                    if (peerWifiState.localIp != null) {
+                        "Wi-Fi enlazado (${peerWifiState.localIp}) · esperando enlace con el estéreo…"
                     } else {
                         "Wi-Fi enlazado a \"${peerWifiState.ssid}\" · obteniendo IP del estéreo…"
                     }

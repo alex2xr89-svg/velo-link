@@ -7,6 +7,7 @@ object VeloConstants {
     const val NSD_SERVICE_TYPE = "_velo._tcp."
     const val NSD_SERVICE_NAME = "VeloAuto"
     const val TCP_PORT = 47471
+    const val UDP_BEACON_PORT = 47472
     const val RFCOMM_UUID = "a9c6d2e0-7c4b-4b88-9b7a-5e2b8f64c101"
     const val CLOUD_PROJECT_ID = "gen-lang-client-0872075370"
     const val CLOUD_DATABASE_ID = "ai-studio-android-velo-44568c59-7a2f-4b2a-be21-b9c79f0f522d"

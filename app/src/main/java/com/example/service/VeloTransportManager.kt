@@ -28,7 +28,11 @@ import java.io.BufferedReader
 import java.io.BufferedWriter
 import java.io.InputStreamReader
 import java.io.OutputStreamWriter
+import java.net.DatagramPacket
+import java.net.DatagramSocket
+import java.net.InetAddress
 import java.net.InetSocketAddress
+import java.net.ServerSocket
 import java.net.Socket
 import java.util.UUID
 
@@ -62,8 +66,13 @@ class VeloTransportManager(
     @Volatile
     private var peerWifiGatewayIp: String? = null
     @Volatile
+    private var peerWifiLocalIp: String? = null
+    @Volatile
     private var peerManualWifiIp: String? = null
     private var peerTcpConnectJob: Job? = null
+    private var reverseServerSocket: ServerSocket? = null
+    private var reverseServerJob: Job? = null
+    private var udpBeaconJob: Job? = null
     private val peerWifiLock = Any()
 
     @Volatile
@@ -123,6 +132,7 @@ class VeloTransportManager(
         intentionalClose = false
         peerWifiSsid = validated.ssid
         peerWifiGatewayIp = null
+        peerWifiLocalIp = null
         peerManualWifiIp = manualWifiIp?.trim()?.takeIf { it.isNotEmpty() }
         VeloLinkHub.setPeerWifiGatewayIp(null)
         VeloLinkHub.setPeerWifiState(PeerWifiState.Connecting(validated.ssid))
@@ -158,7 +168,9 @@ class VeloTransportManager(
                     peerWifiCallback = null
                     peerWifiNetwork = null
                     peerWifiGatewayIp = null
+                    peerWifiLocalIp = null
                 }
+                stopReverseServerAndBeacon()
                 peerTcpConnectJob?.cancel()
                 peerTcpConnectJob = null
                 VeloLinkHub.setPeerWifiGatewayIp(null)
@@ -177,10 +189,12 @@ class VeloTransportManager(
                     } else {
                         peerWifiNetwork = null
                         peerWifiGatewayIp = null
+                        peerWifiLocalIp = null
                         true
                     }
                 }
                 if (!matched) return
+                stopReverseServerAndBeacon()
                 peerTcpConnectJob?.cancel()
                 peerTcpConnectJob = null
                 VeloLinkHub.setPeerWifiGatewayIp(null)
@@ -227,7 +241,9 @@ class VeloTransportManager(
             linkProperties = linkProperties,
             isPeerWifiNetwork = true
         )
+        val resolvedLocalIp = PeerWifiGatewayResolver.extractLocalIpv4FromLinkProperties(linkProperties)
         val gatewayToUse: String?
+        val localIpToUse: String?
         val gatewayChanged: Boolean
         synchronized(peerWifiLock) {
             peerWifiNetwork = network
@@ -235,22 +251,202 @@ class VeloTransportManager(
             if (resolvedGateway != null) {
                 peerWifiGatewayIp = resolvedGateway
             }
+            if (resolvedLocalIp != null) {
+                peerWifiLocalIp = resolvedLocalIp
+            }
             gatewayToUse = peerWifiGatewayIp
+            localIpToUse = peerWifiLocalIp
         }
         VeloLinkHub.setPeerWifiGatewayIp(gatewayToUse)
-        val previousError = (VeloLinkHub.peerWifiState.value as? PeerWifiState.Connected)?.socketError
+        val currentlyConnected = isTcpConnected
         VeloLinkHub.setPeerWifiState(
             PeerWifiState.Connected(
                 ssid = ssid,
                 gatewayIp = gatewayToUse,
-                socketConnected = isTcpConnected,
-                socketError = if (isTcpConnected || gatewayChanged) null else previousError
+                socketConnected = currentlyConnected,
+                socketError = null,
+                localIp = localIpToUse,
+                waitingReverseLink = !currentlyConnected
             )
         )
 
+        // Start reverse TCP listener on 0.0.0.0:47471 and UDP hello beacon (port 47472)
+        ensureReverseServerStarted(ssid)
+        if (!currentlyConnected) {
+            ensureUdpBeaconStarted()
+        }
+
+        // Keep outgoing attempt toward gateway:47471 as fallback
         val hasCandidate = !gatewayToUse.isNullOrBlank() || !peerManualWifiIp.isNullOrBlank()
-        if (hasCandidate && (!isTcpConnected || gatewayChanged)) {
+        if (hasCandidate && (!currentlyConnected || gatewayChanged)) {
             triggerPeerTcpConnect(gatewayToUse, ssid, gatewayChanged)
+        }
+    }
+
+    private fun ensureReverseServerStarted(ssid: String) {
+        synchronized(peerWifiLock) {
+            if (reverseServerJob?.isActive == true) return
+            reverseServerJob = scope.launch(Dispatchers.IO) {
+                val server = try {
+                    ServerSocket().apply {
+                        reuseAddress = true
+                        bind(InetSocketAddress("0.0.0.0", VeloConstants.TCP_PORT))
+                    }
+                } catch (_: Exception) {
+                    return@launch
+                }
+                synchronized(peerWifiLock) {
+                    if (peerWifiNetwork == null) {
+                        try { server.close() } catch (_: Exception) {}
+                        return@launch
+                    }
+                    reverseServerSocket = server
+                }
+
+                try {
+                    while (isActive && peerWifiNetwork != null && !server.isClosed) {
+                        val clientSocket = try {
+                            server.accept()
+                        } catch (_: Exception) {
+                            break
+                        }
+                        if (peerWifiNetwork == null) {
+                            try { clientSocket.close() } catch (_: Exception) {}
+                            break
+                        }
+                        handleAcceptedReverseSocket(clientSocket, ssid)
+                    }
+                } finally {
+                    synchronized(peerWifiLock) {
+                        if (reverseServerSocket === server) {
+                            reverseServerSocket = null
+                        }
+                    }
+                    try { server.close() } catch (_: Exception) {}
+                }
+            }
+        }
+    }
+
+    private fun handleAcceptedReverseSocket(clientSocket: Socket, ssid: String) {
+        try {
+            clientSocket.tcpNoDelay = true
+            clientSocket.keepAlive = true
+            val writer = BufferedWriter(OutputStreamWriter(clientSocket.getOutputStream(), Charsets.UTF_8))
+            val reader = BufferedReader(InputStreamReader(clientSocket.getInputStream(), Charsets.UTF_8))
+
+            // Stop outgoing retries and UDP beacons while this reverse TCP session is active
+            peerTcpConnectJob?.cancel()
+            peerTcpConnectJob = null
+            stopUdpBeaconOnly()
+            stopNsdDiscovery()
+
+            closeTcpSocket(intentional = true)
+            intentionalClose = false
+            synchronized(writeLock) {
+                tcpSocket = clientSocket
+                tcpWriter = writer
+            }
+
+            val remoteIp = clientSocket.inetAddress?.hostAddress
+            val displayTarget = "Wi-Fi directo"
+            VeloLinkHub.setPeerWifiState(
+                PeerWifiState.Connected(
+                    ssid = ssid,
+                    gatewayIp = remoteIp ?: peerWifiGatewayIp,
+                    socketConnected = true,
+                    socketError = null,
+                    localIp = peerWifiLocalIp,
+                    waitingReverseLink = false
+                )
+            )
+            VeloLinkHub.setConnectionStatus(
+                ConnectionStatus.Connected(
+                    target = if (!remoteIp.isNullOrBlank()) "$remoteIp:${clientSocket.port}" else displayTarget,
+                    transport = TransportType.TCP
+                )
+            )
+            onConnected(TransportType.TCP, displayTarget)
+            startTcpReaderLoop(reader, displayTarget)
+        } catch (_: Exception) {
+            try { clientSocket.close() } catch (_: Exception) {}
+        }
+    }
+
+    private fun ensureUdpBeaconStarted() {
+        synchronized(peerWifiLock) {
+            if (udpBeaconJob?.isActive == true) return
+            udpBeaconJob = scope.launch(Dispatchers.IO) {
+                val payloadBytes = PeerWifiGatewayResolver
+                    .buildHelloBeaconJson(VeloConstants.TCP_PORT)
+                    .toByteArray(Charsets.UTF_8)
+                var udpSocket: DatagramSocket? = null
+                var boundNetwork: Network? = null
+                try {
+                    while (isActive && peerWifiNetwork != null && !isTcpConnected) {
+                        val activeNetwork = peerWifiNetwork ?: break
+                        if (udpSocket == null || udpSocket.isClosed || boundNetwork !== activeNetwork) {
+                            try { udpSocket?.close() } catch (_: Exception) {}
+                            udpSocket = try {
+                                DatagramSocket().apply {
+                                    broadcast = true
+                                    runCatching { activeNetwork.bindSocket(this) }
+                                }
+                            } catch (_: Exception) {
+                                null
+                            }
+                            boundNetwork = activeNetwork
+                        }
+
+                        val sock = udpSocket
+                        if (sock != null && !sock.isClosed) {
+                            val targets = PeerWifiGatewayResolver.buildBeaconTargets(
+                                gatewayIp = peerWifiGatewayIp,
+                                localIpv4 = peerWifiLocalIp
+                            )
+                            for (targetIp in targets) {
+                                if (!isActive || isTcpConnected || peerWifiNetwork == null) break
+                                try {
+                                    val packet = DatagramPacket(
+                                        payloadBytes,
+                                        payloadBytes.size,
+                                        InetAddress.getByName(targetIp),
+                                        VeloConstants.UDP_BEACON_PORT
+                                    )
+                                    sock.send(packet)
+                                } catch (_: Exception) {
+                                }
+                            }
+                        }
+                        kotlinx.coroutines.delay(UDP_BEACON_INTERVAL_MS)
+                    }
+                } finally {
+                    try { udpSocket?.close() } catch (_: Exception) {}
+                }
+            }
+        }
+    }
+
+    private fun stopUdpBeaconOnly() {
+        synchronized(peerWifiLock) {
+            udpBeaconJob?.cancel()
+            udpBeaconJob = null
+        }
+    }
+
+    private fun stopReverseServerAndBeacon() {
+        val serverToClose: ServerSocket?
+        synchronized(peerWifiLock) {
+            udpBeaconJob?.cancel()
+            udpBeaconJob = null
+            reverseServerJob?.cancel()
+            reverseServerJob = null
+            serverToClose = reverseServerSocket
+            reverseServerSocket = null
+        }
+        try {
+            serverToClose?.close()
+        } catch (_: Exception) {
         }
     }
 
@@ -264,48 +460,46 @@ class VeloTransportManager(
             val candidates = PeerWifiGatewayResolver.buildCandidateHosts(gatewayIp, peerManualWifiIp)
             if (candidates.isEmpty()) return@launch
 
-            val errors = mutableListOf<String>()
             var connectedHost: String? = null
             for (candidateHost in candidates) {
-                if (peerWifiNetwork !== activeNetwork || intentionalClose) break
-                var attemptError: String? = null
+                if (peerWifiNetwork !== activeNetwork || isTcpConnected || intentionalClose) break
                 val connected = connectTcp(
                     host = candidateHost,
                     port = VeloConstants.TCP_PORT,
                     specificNetwork = activeNetwork,
-                    notifyDisconnectedOnFailure = false,
-                    onErrorDetail = { err -> attemptError = err }
+                    notifyDisconnectedOnFailure = false
                 )
                 if (connected) {
                     connectedHost = candidateHost
                     break
-                } else if (attemptError != null) {
-                    errors.add(attemptError!!)
                 }
             }
 
             if (connectedHost != null) {
+                stopUdpBeaconOnly()
                 VeloLinkHub.setPeerWifiState(
                     PeerWifiState.Connected(
                         ssid = ssid,
                         gatewayIp = connectedHost,
                         socketConnected = true,
-                        socketError = null
+                        socketError = null,
+                        localIp = peerWifiLocalIp,
+                        waitingReverseLink = false
                     )
                 )
-            } else if (peerWifiNetwork != null && !intentionalClose) {
-                val combinedError = errors.joinToString("\n").ifBlank {
-                    "No se pudo conectar por TCP ${VeloConstants.TCP_PORT}"
-                }
+            } else if (peerWifiNetwork != null && !isTcpConnected && !intentionalClose) {
+                // Keep waiting quietly for reverse connection via ServerSocket + UDP beacon
                 VeloLinkHub.setPeerWifiState(
                     PeerWifiState.Connected(
                         ssid = ssid,
                         gatewayIp = gatewayIp ?: candidates.firstOrNull(),
                         socketConnected = false,
-                        socketError = combinedError
+                        socketError = null,
+                        localIp = peerWifiLocalIp,
+                        waitingReverseLink = true
                     )
                 )
-                VeloLinkHub.setFeedback("Error TCP en \"$ssid\": $combinedError")
+                ensureUdpBeaconStarted()
             }
         }
     }
@@ -313,12 +507,14 @@ class VeloTransportManager(
     fun disconnectPeerWifi(updateStateToIdle: Boolean = true, closeTcp: Boolean = true) {
         peerTcpConnectJob?.cancel()
         peerTcpConnectJob = null
+        stopReverseServerAndBeacon()
         val callbackToRelease: ConnectivityManager.NetworkCallback?
         synchronized(peerWifiLock) {
             callbackToRelease = peerWifiCallback
             peerWifiCallback = null
             peerWifiNetwork = null
             peerWifiGatewayIp = null
+            peerWifiLocalIp = null
             peerWifiSsid = null
         }
         if (callbackToRelease != null) {
@@ -466,12 +662,15 @@ class VeloTransportManager(
                 val target = "$cleanHost:$port"
                 val ssid = peerWifiSsid
                 if (specificNetwork != null && specificNetwork == peerWifiNetwork && !ssid.isNullOrBlank()) {
+                    stopUdpBeaconOnly()
                     VeloLinkHub.setPeerWifiState(
                         PeerWifiState.Connected(
                             ssid = ssid,
                             gatewayIp = cleanHost,
                             socketConnected = true,
-                            socketError = null
+                            socketError = null,
+                            localIp = peerWifiLocalIp,
+                            waitingReverseLink = false
                         )
                     )
                 }
@@ -484,13 +683,16 @@ class VeloTransportManager(
                 val exactError = PeerWifiGatewayResolver.formatSocketError(cleanHost, port, e)
                 onErrorDetail?.invoke(exactError)
                 val ssid = peerWifiSsid
-                if (peerWifiNetwork != null && !ssid.isNullOrBlank()) {
+                if (peerWifiNetwork != null && !ssid.isNullOrBlank() && !isTcpConnected) {
+                    // Stay calmly waiting for reverse connection from stereo (ServerSocket + UDP beacon)
                     VeloLinkHub.setPeerWifiState(
                         PeerWifiState.Connected(
                             ssid = ssid,
                             gatewayIp = peerWifiGatewayIp ?: cleanHost,
                             socketConnected = false,
-                            socketError = exactError
+                            socketError = null,
+                            localIp = peerWifiLocalIp,
+                            waitingReverseLink = true
                         )
                     )
                 }
@@ -577,14 +779,20 @@ class VeloTransportManager(
                 val wasIntentional = intentionalClose
                 closeTcpSocket(intentional = false)
                 val ssid = peerWifiSsid
-                if (peerWifiNetwork != null && !ssid.isNullOrBlank()) {
+                if (peerWifiNetwork != null && !ssid.isNullOrBlank() && !isTcpConnected) {
                     VeloLinkHub.setPeerWifiState(
                         PeerWifiState.Connected(
                             ssid = ssid,
                             gatewayIp = peerWifiGatewayIp,
-                            socketConnected = false
+                            socketConnected = false,
+                            socketError = null,
+                            localIp = peerWifiLocalIp,
+                            waitingReverseLink = true
                         )
                     )
+                    if (!wasIntentional) {
+                        ensureUdpBeaconStarted()
+                    }
                 }
                 if (!wasIntentional && unexpectedClose && !isBtConnected) {
                     onDisconnected("Desconectado de $target")
@@ -702,5 +910,6 @@ class VeloTransportManager(
     companion object {
         private const val PEER_WIFI_TIMEOUT_MS = 30_000
         private const val TCP_CONNECT_TIMEOUT_MS = 4_000
+        private const val UDP_BEACON_INTERVAL_MS = 2_000L
     }
 }

@@ -122,6 +122,8 @@ fun ConnectionPermissionsTab(
     val lastChatSummary by viewModel.lastChatSummary.collectAsStateWithLifecycle()
     val currentUser by viewModel.currentUser.collectAsStateWithLifecycle()
     val cloudSessionActive by viewModel.cloudSessionActive.collectAsStateWithLifecycle()
+    val peerWifiState by viewModel.peerWifiState.collectAsStateWithLifecycle()
+    val savedHotspotPassphrase by viewModel.savedHotspotPassphrase.collectAsStateWithLifecycle()
     val updateState by viewModel.updateState.collectAsStateWithLifecycle()
 
     var currentScreen by rememberSaveable { mutableStateOf(ConnectionSubScreen.HUB) }
@@ -316,14 +318,20 @@ fun ConnectionPermissionsTab(
                 }
 
                 item {
+                    val wifiBadge = when (peerWifiState) {
+                        is com.example.service.PeerWifiState.Connected -> "4G+WiFi"
+                        is com.example.service.PeerWifiState.Connecting -> "..."
+                        else -> "${VeloConstants.TCP_PORT}"
+                    }
                     VeloMenuSectionCard(
                         title = "Wi-Fi y Bluetooth",
                         subtitle = buildList {
+                            if (linkConfig.hotspotSsid.isNotBlank()) add("Hotspot ${linkConfig.hotspotSsid}")
                             if (linkConfig.manualWifiIp.isNotBlank()) add("Wi-Fi ${linkConfig.manualWifiIp}")
                             if (linkConfig.btDeviceName.isNotBlank()) add("BT ${linkConfig.btDeviceName}")
-                        }.joinToString(" · ").ifBlank { "Búsqueda NSD, IP manual y Bluetooth RFCOMM" },
+                        }.joinToString(" · ").ifBlank { "Hotspot sin cortar datos, NSD y Bluetooth RFCOMM" },
                         icon = Icons.Rounded.Link,
-                        badgeText = "${VeloConstants.TCP_PORT}",
+                        badgeText = wifiBadge,
                         onClick = { currentScreen = ConnectionSubScreen.WIFI_BT },
                         testTag = "menu_wifi_bt"
                     )
@@ -402,8 +410,21 @@ fun ConnectionPermissionsTab(
                 item {
                     VeloSubScreenHeader(
                         title = "Wi-Fi y Bluetooth",
-                        subtitle = "TCP ${VeloConstants.TCP_PORT} y RFCOMM clásico",
+                        subtitle = "Hotspot directo, TCP ${VeloConstants.TCP_PORT} y RFCOMM",
                         onBack = { currentScreen = ConnectionSubScreen.HUB }
+                    )
+                }
+                item {
+                    DirectHotspotWifiCard(
+                        savedSsid = linkConfig.hotspotSsid,
+                        savedPassphrase = savedHotspotPassphrase,
+                        peerWifiState = peerWifiState,
+                        onConnect = { ssid, passphrase ->
+                            viewModel.connectPeerWifi(ssid, passphrase)
+                        },
+                        onDisconnect = {
+                            viewModel.disconnectPeerWifi()
+                        }
                     )
                 }
                 item {

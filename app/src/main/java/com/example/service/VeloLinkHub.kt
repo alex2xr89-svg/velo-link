@@ -44,6 +44,12 @@ object VeloLinkHub {
     private val _cloudSessionActive = MutableStateFlow(false)
     val cloudSessionActive: StateFlow<Boolean> = _cloudSessionActive.asStateFlow()
 
+    private val _peerWifiState = MutableStateFlow<PeerWifiState>(PeerWifiState.Idle)
+    val peerWifiState: StateFlow<PeerWifiState> = _peerWifiState.asStateFlow()
+
+    private val _peerWifiGatewayIp = MutableStateFlow<String?>(null)
+    val peerWifiGatewayIp: StateFlow<String?> = _peerWifiGatewayIp.asStateFlow()
+
     @Volatile
     var activeMediaCommandHandler: ((String, Long) -> Boolean)? = null
 
@@ -103,6 +109,14 @@ object VeloLinkHub {
 
     fun setCloudSessionActive(active: Boolean) {
         _cloudSessionActive.value = active
+    }
+
+    fun setPeerWifiState(state: PeerWifiState) {
+        _peerWifiState.value = state
+    }
+
+    fun setPeerWifiGatewayIp(gatewayIp: String?) {
+        _peerWifiGatewayIp.value = gatewayIp
     }
 
     fun enqueueSend(line: String): Boolean {

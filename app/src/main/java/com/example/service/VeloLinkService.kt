@@ -33,6 +33,7 @@ import com.example.cloud.CloudLinkRepository
 import com.example.cloud.CloudPayloadBuilder
 import com.example.cloud.GoogleAuthHelper
 import com.example.cloud.VeloQrPayload
+import com.example.data.HotspotCredentialStore
 import com.example.data.VeloPreferencesRepository
 import com.example.model.ConnectionStatus
 import com.example.model.LinkConfig
@@ -55,6 +56,7 @@ class VeloLinkService : Service() {
 
     private val serviceScope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
     private lateinit var repository: VeloPreferencesRepository
+    private lateinit var hotspotCredentialStore: HotspotCredentialStore
     private lateinit var cloudRepository: CloudLinkRepository
     private lateinit var transport: VeloTransportManager
     private var locationManager: LocationManager? = null
@@ -192,6 +194,7 @@ class VeloLinkService : Service() {
     override fun onCreate() {
         super.onCreate()
         repository = VeloPreferencesRepository(applicationContext)
+        hotspotCredentialStore = HotspotCredentialStore(applicationContext)
         cloudRepository = CloudLinkRepository(applicationContext)
         locationManager = getSystemService(Context.LOCATION_SERVICE) as? LocationManager
         audioManager = getSystemService(Context.AUDIO_SERVICE) as? AudioManager
@@ -229,6 +232,15 @@ class VeloLinkService : Service() {
                 handleLocalDisconnected("Desconectado manualmente", userInitiated = true)
                 return START_STICKY
             }
+            ACTION_DISCONNECT_PEER_WIFI -> {
+                transport.disconnectPeerWifi(updateStateToIdle = true, closeTcp = true)
+                if (!transport.isBtConnected && !isCloudFallbackActive()) {
+                    VeloLinkHub.setConnectionStatus(ConnectionStatus.Disconnected)
+                    updateNotification("Wi-Fi desconectado · datos móviles activos")
+                }
+                VeloLinkHub.setFeedback("Hotspot Wi-Fi desconectado")
+                return START_STICKY
+            }
             ACTION_LEAVE_CLOUD -> {
                 serviceScope.launch {
                     leaveCloudSession()
@@ -255,6 +267,16 @@ class VeloLinkService : Service() {
                 transport.stopNsdDiscovery()
                 transport.closeActiveSocket(intentional = true)
                 startSingleConnectAttempt(allowNsdIfMissing = true)
+            }
+            ACTION_CONNECT_PEER_WIFI -> {
+                userManuallyDisconnected = false
+                serviceScope.launch {
+                    startLocationUpdatesIfPermitted()
+                    val cfg = repository.linkConfigFlow.first()
+                    currentConfig = cfg
+                    val passphrase = hotspotCredentialStore.loadPassphrase()
+                    transport.connectPeerWifi(cfg.hotspotSsid, passphrase)
+                }
             }
             ACTION_JOIN_CLOUD -> {
                 userManuallyDisconnected = false
@@ -681,8 +703,11 @@ class VeloLinkService : Service() {
             currentConfig = cfg
             if (transport.isConnected) return@launch
 
+            val peerGateway = transport.currentPeerWifiGateway
             val discovered = VeloLinkHub.discoveredStereos.value.firstOrNull()
             val connectedTcp = when {
+                !peerGateway.isNullOrBlank() ->
+                    transport.connectTcp(peerGateway, VeloConstants.TCP_PORT)
                 cfg.manualWifiIp.isNotBlank() ->
                     transport.connectTcp(cfg.manualWifiIp, cfg.manualWifiPort)
                 discovered != null ->
@@ -966,6 +991,8 @@ class VeloLinkService : Service() {
         const val ACTION_SCAN_NSD = "com.example.action.VELO_SCAN_NSD"
         const val ACTION_JOIN_CLOUD = "com.example.action.VELO_JOIN_CLOUD"
         const val ACTION_LEAVE_CLOUD = "com.example.action.VELO_LEAVE_CLOUD"
+        const val ACTION_CONNECT_PEER_WIFI = "com.example.action.VELO_CONNECT_PEER_WIFI"
+        const val ACTION_DISCONNECT_PEER_WIFI = "com.example.action.VELO_DISCONNECT_PEER_WIFI"
 
         const val EXTRA_CLOUD_PIN = "extra_cloud_pin"
         const val EXTRA_CLOUD_DB_ID = "extra_cloud_db_id"

@@ -129,6 +129,7 @@ data class LinkConfig(
     val serviceEnabled: Boolean = false,
     val startOnBoot: Boolean = true,
     val nsdAutoDiscovery: Boolean = true,
+    val hotspotSsid: String = "",
     val manualWifiIp: String = "",
     val manualWifiPort: Int = VeloConstants.TCP_PORT,
     val btDeviceName: String = "",

@@ -15,6 +15,7 @@ import androidx.lifecycle.AndroidViewModel
 import androidx.lifecycle.viewModelScope
 import com.example.cloud.GoogleAuthHelper
 import com.example.cloud.VeloQrPayload
+import com.example.data.HotspotCredentialStore
 import com.example.data.StereoPhotoRepository
 import com.example.data.StoredStereoPhoto
 import com.example.data.VeloPreferencesRepository
@@ -36,6 +37,9 @@ import com.example.routing.PlannedRouteOption
 import com.example.routing.RouteFormatting
 import com.example.routing.RouteRepository
 import com.example.BuildConfig
+import com.example.service.PeerWifiState
+import com.example.service.PeerWifiValidation
+import com.example.service.PeerWifiValidationResult
 import com.example.service.VeloLinkHub
 import com.example.service.VeloLinkService
 import com.example.service.VeloNotificationListenerService
@@ -82,6 +86,7 @@ class VeloLinkViewModel(application: Application) : AndroidViewModel(application
 
     private val appContext = application.applicationContext
     private val repository = VeloPreferencesRepository(appContext)
+    private val hotspotCredentialStore = HotspotCredentialStore(appContext)
     private val photoRepository = StereoPhotoRepository(appContext)
     private val routeRepository = RouteRepository()
 
@@ -100,6 +105,11 @@ class VeloLinkViewModel(application: Application) : AndroidViewModel(application
     val lastChatSummary: StateFlow<String?> = VeloLinkHub.lastChatSummary
     val activeStereoRoute: StateFlow<IncomingMessage.Route?> = VeloLinkHub.activeRoute
     val cloudSessionActive: StateFlow<Boolean> = VeloLinkHub.cloudSessionActive
+    val peerWifiState: StateFlow<PeerWifiState> = VeloLinkHub.peerWifiState
+    val peerWifiGatewayIp: StateFlow<String?> = VeloLinkHub.peerWifiGatewayIp
+
+    private val _savedHotspotPassphrase = MutableStateFlow("")
+    val savedHotspotPassphrase: StateFlow<String> = _savedHotspotPassphrase.asStateFlow()
 
     private val _currentUser = MutableStateFlow<FirebaseUser?>(GoogleAuthHelper.currentUser())
     val currentUser: StateFlow<FirebaseUser?> = _currentUser.asStateFlow()
@@ -144,6 +154,9 @@ class VeloLinkViewModel(application: Application) : AndroidViewModel(application
         refreshSystemState()
         viewModelScope.launch {
             _stereoPhotos.value = photoRepository.loadPhotos()
+        }
+        viewModelScope.launch {
+            _savedHotspotPassphrase.value = hotspotCredentialStore.loadPassphrase()
         }
     }
 
@@ -268,6 +281,42 @@ class VeloLinkViewModel(application: Application) : AndroidViewModel(application
 
     fun setNsdAutoDiscovery(enabled: Boolean) {
         viewModelScope.launch { repository.setNsdAutoDiscovery(enabled) }
+    }
+
+    fun connectPeerWifi(ssid: String, passphrase: String) {
+        if (Build.VERSION.SDK_INT < Build.VERSION_CODES.Q) {
+            val msg = "La conexión Wi-Fi sin cortar datos requiere Android 10 o superior."
+            VeloLinkHub.setPeerWifiState(PeerWifiState.Unsupported(msg))
+            VeloLinkHub.setFeedback(msg)
+            return
+        }
+        when (val validation = PeerWifiValidation.validateCredentials(ssid, passphrase)) {
+            is PeerWifiValidationResult.Invalid -> {
+                VeloLinkHub.setPeerWifiState(PeerWifiState.Error(validation.message))
+                VeloLinkHub.setFeedback(validation.message)
+                return
+            }
+            is PeerWifiValidationResult.Valid -> {
+                viewModelScope.launch {
+                    repository.setHotspotSsid(validation.ssid)
+                    hotspotCredentialStore.savePassphrase(validation.passphrase)
+                    _savedHotspotPassphrase.value = validation.passphrase
+                    if (!serviceRunning.value) {
+                        repository.setServiceEnabled(true)
+                    }
+                    VeloLinkService.start(appContext, VeloLinkService.ACTION_CONNECT_PEER_WIFI)
+                }
+            }
+        }
+    }
+
+    fun disconnectPeerWifi() {
+        if (serviceRunning.value) {
+            VeloLinkService.start(appContext, VeloLinkService.ACTION_DISCONNECT_PEER_WIFI)
+        } else {
+            VeloLinkHub.setPeerWifiGatewayIp(null)
+            VeloLinkHub.setPeerWifiState(PeerWifiState.Idle)
+        }
     }
 
     fun saveManualWifiIp(ip: String) {

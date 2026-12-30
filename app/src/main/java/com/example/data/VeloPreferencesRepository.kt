@@ -24,6 +24,7 @@ class VeloPreferencesRepository(private val context: Context) {
         val SERVICE_ENABLED = booleanPreferencesKey("link_service_enabled")
         val LINK_START_ON_BOOT = booleanPreferencesKey("link_start_on_boot")
         val NSD_AUTO = booleanPreferencesKey("link_nsd_auto")
+        val HOTSPOT_SSID = stringPreferencesKey("link_hotspot_ssid")
         val MANUAL_WIFI_IP = stringPreferencesKey("link_manual_wifi_ip")
         val MANUAL_WIFI_PORT = intPreferencesKey("link_manual_wifi_port")
         val BT_DEVICE_NAME = stringPreferencesKey("link_bt_device_name")
@@ -72,6 +73,7 @@ class VeloPreferencesRepository(private val context: Context) {
             serviceEnabled = p[Keys.SERVICE_ENABLED] ?: false,
             startOnBoot = p[Keys.LINK_START_ON_BOOT] ?: true,
             nsdAutoDiscovery = p[Keys.NSD_AUTO] ?: true,
+            hotspotSsid = p[Keys.HOTSPOT_SSID] ?: "",
             manualWifiIp = p[Keys.MANUAL_WIFI_IP] ?: "",
             manualWifiPort = (p[Keys.MANUAL_WIFI_PORT] ?: VeloConstants.TCP_PORT).takeIf { it in 1..65535 } ?: VeloConstants.TCP_PORT,
             btDeviceName = p[Keys.BT_DEVICE_NAME] ?: "",
@@ -129,6 +131,10 @@ class VeloPreferencesRepository(private val context: Context) {
 
     suspend fun setNsdAutoDiscovery(enabled: Boolean) {
         context.veloDataStore.edit { it[Keys.NSD_AUTO] = enabled }
+    }
+
+    suspend fun setHotspotSsid(ssid: String) {
+        context.veloDataStore.edit { it[Keys.HOTSPOT_SSID] = ssid.trim() }
     }
 
     suspend fun setManualWifiIp(ip: String, port: Int = VeloConstants.TCP_PORT) {
